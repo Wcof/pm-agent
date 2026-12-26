@@ -1,0 +1,12 @@
+{
+  "schema": "repository-quality-guard/profile-v1",
+  "name": "pmstudio-v1-legacy-tests",
+  "version": "1",
+  "rules": {
+    "scoped_disable": [
+      {"code": "QG240", "path": "tests/__init__.py"},
+      {"code": "QG240", "path": "tests/test_post_generation_hook.py"},
+      {"code": "QG240", "path": "tests/test_repository_contract.py"}
+    ]
+  }
+}

@@ -1,0 +1,22 @@
+//! PM Studio 的本地领域实现，CLI 和 MCP 共享这些入口。
+pub mod adoption;
+pub mod api;
+pub(crate) mod canvas_diag;
+pub mod capabilities;
+pub mod change_impact;
+pub mod contracts;
+pub mod delivery;
+pub mod design;
+pub mod doc;
+pub mod knowledge;
+pub mod mcp;
+pub mod memory;
+pub mod observability;
+pub mod studio;
+pub mod workbench;
+pub mod workflow;
+pub mod workflow_autopilot;
+pub mod workflow_commitment;
+pub mod workflow_report;
+pub mod workflow_review;
+pub mod workspace;
