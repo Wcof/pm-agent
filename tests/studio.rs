@@ -9305,6 +9305,164 @@ fn v52_04_decision_cards_share_model_locator_and_update_independently() {
 }
 
 #[test]
+fn v52_04_batch_external_source_dedup_and_decision_exemption() {
+    let ext = |id: &str, locator: &str, body: &str| {
+        json!({
+            "schema_version": 1, "id": id, "title": format!("外部来源 {id}"),
+            "kind": "source", "status": "proposed", "source_refs": [], "relations": [],
+            "rationale": "同批去重回归", "revisit_when": null,
+            "source": {
+                "kind": "external_observation", "locator": locator,
+                "captured_at": "2026-12-26", "published_at": null, "access_status": "obtained"
+            },
+            "body": body
+        })
+    };
+    let good_extra = ext(
+        "good-other",
+        "https://example.test/other",
+        "独立的合法外部来源",
+    );
+    let proj = Project::new();
+    let initial_rev = proj.revision();
+
+    // S02: 同批次两条相同外部来源、相同内容、不同 ID → 拒绝整个事务且 revision 不推进
+    let err = api::execute(
+        proj.root(),
+        "changes_prepare",
+        json!({
+            "operation_id": "op-batch-dup-1",
+            "expected_revision": initial_rev,
+            "reason": "同批重复来源",
+            "records": [
+                ext("ext-1", "https://example.test/spec", "同一份外部文档内容"),
+                ext("ext-2", "https://example.test/spec", "同一份外部文档内容")
+            ],
+            "artifacts": [],
+            "auto_apply": true
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "DUPLICATE_SOURCE_LOCATOR");
+    assert_eq!(proj.revision(), initial_rev);
+    let inv = pm_studio::memory::records(&Workspace::open(proj.root()).unwrap()).unwrap();
+    assert!(!inv.contains_key("ext-1"));
+    assert!(!inv.contains_key("ext-2"));
+
+    // S03: 交换顺序同样拒绝
+    let err = api::execute(
+        proj.root(),
+        "changes_prepare",
+        json!({
+            "operation_id": "op-batch-dup-rev",
+            "expected_revision": initial_rev,
+            "reason": "反序同批重复来源",
+            "records": [
+                ext("ext-2", "https://example.test/spec", "同一份外部文档内容"),
+                ext("ext-1", "https://example.test/spec", "同一份外部文档内容")
+            ],
+            "artifacts": [],
+            "auto_apply": true
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "DUPLICATE_SOURCE_LOCATOR");
+    assert_eq!(proj.revision(), initial_rev);
+
+    // S04/S05: 同批包含合法记录与重复记录 → 整个事务原子回滚
+    let err = api::execute(
+        proj.root(),
+        "changes_prepare",
+        json!({
+            "operation_id": "op-batch-atomic",
+            "expected_revision": initial_rev,
+            "reason": "原子回滚校验",
+            "records": [
+                good_extra.clone(),
+                ext("ext-a", "https://example.test/spec", "同一份外部文档内容"),
+                ext("ext-b", "https://example.test/spec", "同一份外部文档内容")
+            ],
+            "artifacts": [],
+            "auto_apply": true
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "DUPLICATE_SOURCE_LOCATOR");
+    assert_eq!(proj.revision(), initial_rev);
+    let inv = pm_studio::memory::records(&Workspace::open(proj.root()).unwrap()).unwrap();
+    assert!(!inv.contains_key("good-other"));
+
+    // 真实外部来源即使附加 decision_card，也不得绕过去重
+    let mut ext_card_1 = ext(
+        "ext-card-1",
+        "https://example.test/card-src",
+        "外部来源正文",
+    );
+    ext_card_1["decision_card"] = json!({
+        "level": "L2", "question": "问题一",
+        "options": [{"id": "A", "label": "A"}, {"id": "B", "label": "B"}],
+        "recommended": "A", "rationale": "理由", "proceeded_with": "A",
+        "blocking": false, "status": "open"
+    });
+    let mut ext_card_2 = ext_card_1.clone();
+    ext_card_2["id"] = json!("ext-card-2");
+    ext_card_2["decision_card"]["question"] = json!("问题二");
+    let err = api::execute(
+        proj.root(),
+        "changes_prepare",
+        json!({
+            "operation_id": "op-ext-card-dup",
+            "expected_revision": initial_rev,
+            "reason": "外部来源附加决策卡不得绕过去重",
+            "records": [ext_card_1, ext_card_2],
+            "artifacts": [],
+            "auto_apply": true
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "DUPLICATE_SOURCE_LOCATOR");
+
+    // S09: 相同正文但不同合法来源正常允许；S08: 同一 operation_id 重试幂等
+    let proj2 = Project::new();
+    let rev2 = proj2.revision();
+    let op = json!({
+        "operation_id": "op-valid-same-body",
+        "expected_revision": rev2,
+        "reason": "不同来源同正文",
+        "records": [
+            ext("diff-1", "https://example.test/a", "相同正文内容"),
+            ext("diff-2", "https://example.test/b", "相同正文内容")
+        ],
+        "artifacts": [],
+        "auto_apply": true
+    });
+    let first = api::execute(proj2.root(), "changes_prepare", op.clone()).unwrap();
+    let retry = api::execute(proj2.root(), "changes_prepare", op).unwrap();
+    assert_eq!(first["revision"], retry["revision"]);
+    // S16: 已有来源与本批次新记录混合出现 → 仍正确去重
+    let err = api::execute(
+        proj2.root(),
+        "changes_prepare",
+        json!({
+            "operation_id": "op-mixed-dup",
+            "expected_revision": proj2.revision(),
+            "reason": "混合去重",
+            "records": [
+                ext("diff-3", "https://example.test/c", "全新正文"),
+                ext("diff-1-copy", "https://example.test/a", "相同正文内容")
+            ],
+            "artifacts": [],
+            "auto_apply": true
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "DUPLICATE_SOURCE_LOCATOR");
+    let inv2 = pm_studio::memory::records(&Workspace::open(proj2.root()).unwrap()).unwrap();
+    assert!(!inv2.contains_key("diff-3"));
+    assert!(!inv2.contains_key("diff-1-copy"));
+}
+
+#[test]
 fn v52_07_retro_record_binds_own_source_time_and_dedupes() {
     let mut project = Project::new();
     project.changes(vec![source("user", "user_statement", "积分规则")], vec![]);

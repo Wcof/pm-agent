@@ -566,27 +566,31 @@ fn prepare_records_with_guards(
     }
     // v5.2 DSH-04：同一外部/非决策来源定位只能对应一条稳定记录（按 source.kind + locator），
     // 不能靠另起 record.id 重复入库；重读须复用原 id，内容更新时保留旧版依据。
-    // 结构化决策卡（decision_card）以业务问题/id 为独立身份，允许共享 model://decision-card 等模板定位。
+    // 仅结构化模型推断决策卡（decision_card + ModelInference）按业务问题/id 为独立身份处理，
+    // 避免附加 decision_card 后绕过真实外部来源治理。
     let is_locator_dedup_target = |record: &KnowledgeRecord| {
-        record.decision_card.is_none()
+        !(record.decision_card.is_some()
+            && record
+                .source
+                .as_ref()
+                .is_some_and(|source| source.kind == SourceKind::ModelInference))
             && record
                 .source
                 .as_ref()
                 .is_some_and(|source| source.access_status == AccessStatus::Obtained)
     };
-    let mut locator_owner: std::collections::BTreeMap<(String, String), String> =
-        std::collections::BTreeMap::new();
+    let mut locator_entries: BTreeMap<(String, String), Vec<(String, String)>> = BTreeMap::new();
     for (id, hit) in &inventory {
         if is_locator_dedup_target(&hit.record)
             && let Some(source) = &hit.record.source
         {
-            locator_owner.insert(
-                (
+            locator_entries
+                .entry((
                     format!("{:?}", source.kind),
                     source.locator.trim().to_owned(),
-                ),
-                id.clone(),
-            );
+                ))
+                .or_default()
+                .push((id.clone(), hit.record.body.clone()));
         }
     }
     let mut proposed_extra = Vec::new();
@@ -615,11 +619,10 @@ fn prepare_records_with_guards(
                             == Some((source.kind, source.locator.trim()))
                 });
                 if !unchanged_existing
-                    && let Some(owner) = locator_owner.get(&key)
-                    && owner != &record.id
-                    && inventory
-                        .get(owner)
-                        .is_some_and(|hit| hit.record.body == record.body)
+                    && let Some(owners) = locator_entries.get(&key)
+                    && owners.iter().any(|(owner_id, owner_body)| {
+                        owner_id != &record.id && owner_body == &record.body
+                    })
                 {
                     return Err(StudioError::new(
                         "DUPLICATE_SOURCE_LOCATOR",
@@ -627,7 +630,12 @@ fn prepare_records_with_guards(
                         "同一来源定位与内容已存在；重读不重复入库，内容更新须保留旧版依据",
                     ));
                 }
-                locator_owner.insert(key, record.id.clone());
+                let entries = locator_entries.entry(key).or_default();
+                if let Some(slot) = entries.iter_mut().find(|(id, _)| id == &record.id) {
+                    slot.1 = record.body.clone();
+                } else {
+                    entries.push((record.id.clone(), record.body.clone()));
+                }
             }
             if let Some(previous) = inventory.get(&record.id)
                 && previous.record.kind == RecordKind::Source
