@@ -9179,6 +9179,132 @@ fn v52_04_core_source_locator_dedup_update_unavailable_and_new_session() {
 }
 
 #[test]
+fn v52_04_decision_cards_share_model_locator_and_update_independently() {
+    let make_card = |id: &str, level: &str, question: &str| {
+        json!({
+            "schema_version": 1, "id": id, "title": format!("决策 {id}"),
+            "kind": "source", "status": "proposed",
+            "source_refs": [], "relations": [], "rationale": "", "revisit_when": null,
+            "source": {
+                "kind": "model_inference", "locator": "model://decision-card",
+                "captured_at": "2026-12-25", "published_at": null, "access_status": "obtained"
+            },
+            "body": "这是一张决策卡。", "domain": "business", "assets": [], "template": "decision-card",
+            "decision_card": {
+                "level": level, "question": question,
+                "options": [
+                    {"id": "A", "label": "方案 A", "summary": "方案 A 摘要"},
+                    {"id": "B", "label": "方案 B", "summary": "方案 B 摘要"}
+                ],
+                "recommended": "A",
+                "rationale": format!("推荐理由：{id}"),
+                "impact_scope": {"pages": ["orders"], "rules": ["R12"]},
+                "proceeded_with": if level == "L3" { Value::Null } else { json!("A") },
+                "blocking": level == "L3",
+                "status": if level == "L1" { "logged" } else { "open" }
+            }
+        })
+    };
+
+    // 1. 一次批量创建多张共享 model://decision-card 与相同 body 的决策卡，并逐条作答与改选
+    let mut batch = Project::new();
+    batch.changes(
+        vec![
+            make_card("dec-l1a", "L1", "筛选条位置"),
+            make_card("dec-l2a", "L2", "退款计算日期 A"),
+            make_card("dec-l2b", "L2", "退款计算日期 B"),
+            make_card("dec-l3", "L3", "是否做小程序"),
+        ],
+        vec![],
+    );
+    let r1 = pm_studio::memory::record_decide_with_answer(
+        batch.root(),
+        "dec-l2a",
+        "answer",
+        Some("A"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(r1["status"], "accepted");
+    assert_eq!(r1["decision_card"]["answer"], "A");
+    assert_eq!(r1["diverged_from_proceeded"], false);
+
+    let r2 = pm_studio::memory::record_decide_with_answer(
+        batch.root(),
+        "dec-l2b",
+        "answer",
+        Some("B"),
+        Some("改用方案 B"),
+    )
+    .unwrap();
+    assert_eq!(r2["status"], "accepted");
+    assert_eq!(r2["decision_card"]["answer"], "B");
+    assert_eq!(r2["diverged_from_proceeded"], true);
+
+    let r3 = pm_studio::memory::record_decide_with_answer(
+        batch.root(),
+        "dec-l3",
+        "answer",
+        Some("A"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(r3["decision_card"]["status"], "answered");
+
+    let r4 = pm_studio::memory::record_decide_with_answer(
+        batch.root(),
+        "dec-l1a",
+        "accept",
+        None,
+        Some("认可自决"),
+    )
+    .unwrap();
+    assert_eq!(r4["status"], "accepted");
+
+    // 同一决策卡再次改选也不被阻断
+    let r2_again = pm_studio::memory::record_decide_with_answer(
+        batch.root(),
+        "dec-l2b",
+        "answer",
+        Some("custom"),
+        Some("自定义新方案"),
+    )
+    .unwrap();
+    assert_eq!(r2_again["decision_card"]["answer"], "custom");
+
+    // 2. 分批创建并反转更新顺序，结果应同样成功
+    let mut seq = Project::new();
+    seq.changes(vec![make_card("dec-1", "L2", "问题 1")], vec![]);
+    seq.changes(vec![make_card("dec-2", "L2", "问题 2")], vec![]);
+    seq.changes(vec![make_card("dec-3", "L3", "问题 3")], vec![]);
+    for (id, ans) in [("dec-3", "B"), ("dec-1", "A"), ("dec-2", "B")] {
+        let res =
+            pm_studio::memory::record_decide_with_answer(seq.root(), id, "answer", Some(ans), None)
+                .unwrap();
+        assert_eq!(res["decision_card"]["answer"], ans);
+    }
+
+    // 3. 真实外部来源重复定位与内容仍须严格拒绝
+    let src = |id: &str| {
+        json!({
+            "schema_version": 1, "id": id, "title": format!("外部来源 {id}"),
+            "kind": "source", "status": "proposed", "source_refs": [], "relations": [],
+            "rationale": "去重回归", "revisit_when": null,
+            "source": {"kind": "external_observation", "locator": "https://example.test/spec", "captured_at": "2026-12-26", "published_at": null, "access_status": "obtained"},
+            "body": "同一份外部文档内容"
+        })
+    };
+    seq.changes(vec![src("ext-1")], vec![]);
+    let err = api::execute(
+        seq.root(),
+        "changes_prepare",
+        json!({"operation_id":"v52-04-ext-dup","expected_revision":seq.revision(),"reason":"重复外部来源","records":[src("ext-2")],"artifacts":[],"auto_apply":true}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "DUPLICATE_SOURCE_LOCATOR");
+}
+
+#[test]
 fn v52_07_retro_record_binds_own_source_time_and_dedupes() {
     let mut project = Project::new();
     project.changes(vec![source("user", "user_statement", "积分规则")], vec![]);

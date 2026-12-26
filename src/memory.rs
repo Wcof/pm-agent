@@ -564,13 +564,21 @@ fn prepare_records_with_guards(
             "合并同一记录的修改",
         ));
     }
-    // v5.2 DSH-04：同一来源定位只能对应一条稳定记录（按 source.kind + locator），
+    // v5.2 DSH-04：同一外部/非决策来源定位只能对应一条稳定记录（按 source.kind + locator），
     // 不能靠另起 record.id 重复入库；重读须复用原 id，内容更新时保留旧版依据。
+    // 结构化决策卡（decision_card）以业务问题/id 为独立身份，允许共享 model://decision-card 等模板定位。
+    let is_locator_dedup_target = |record: &KnowledgeRecord| {
+        record.decision_card.is_none()
+            && record
+                .source
+                .as_ref()
+                .is_some_and(|source| source.access_status == AccessStatus::Obtained)
+    };
     let mut locator_owner: std::collections::BTreeMap<(String, String), String> =
         std::collections::BTreeMap::new();
     for (id, hit) in &inventory {
-        if let Some(source) = &hit.record.source
-            && source.access_status == AccessStatus::Obtained
+        if is_locator_dedup_target(&hit.record)
+            && let Some(source) = &hit.record.source
         {
             locator_owner.insert(
                 (
@@ -592,23 +600,35 @@ fn prepare_records_with_guards(
         if let Some(source) = record.source.as_ref()
             && source.access_status == AccessStatus::Obtained
         {
-            let key = (
-                format!("{:?}", source.kind),
-                source.locator.trim().to_owned(),
-            );
-            if let Some(owner) = locator_owner.get(&key)
-                && owner != &record.id
-                && inventory
-                    .get(owner)
-                    .is_some_and(|hit| hit.record.body == record.body)
-            {
-                return Err(StudioError::new(
-                    "DUPLICATE_SOURCE_LOCATOR",
-                    source.locator.clone(),
-                    "同一来源定位与内容已存在；重读不重复入库，内容更新须保留旧版依据",
-                ));
+            if is_locator_dedup_target(&record) {
+                let key = (
+                    format!("{:?}", source.kind),
+                    source.locator.trim().to_owned(),
+                );
+                let unchanged_existing = inventory.get(&record.id).is_some_and(|prev| {
+                    prev.record.body == record.body
+                        && prev
+                            .record
+                            .source
+                            .as_ref()
+                            .map(|s| (s.kind, s.locator.trim()))
+                            == Some((source.kind, source.locator.trim()))
+                });
+                if !unchanged_existing
+                    && let Some(owner) = locator_owner.get(&key)
+                    && owner != &record.id
+                    && inventory
+                        .get(owner)
+                        .is_some_and(|hit| hit.record.body == record.body)
+                {
+                    return Err(StudioError::new(
+                        "DUPLICATE_SOURCE_LOCATOR",
+                        source.locator.clone(),
+                        "同一来源定位与内容已存在；重读不重复入库，内容更新须保留旧版依据",
+                    ));
+                }
+                locator_owner.insert(key, record.id.clone());
             }
-            locator_owner.insert(key, record.id.clone());
             if let Some(previous) = inventory.get(&record.id)
                 && previous.record.kind == RecordKind::Source
                 && previous.record.body != record.body
