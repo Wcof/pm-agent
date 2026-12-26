@@ -5,7 +5,7 @@
 使用 Node.js 22.20 或更新版本，在产品项目目录执行以下命令，按提示选择当前 Agent。
 
 ```sh
-npx skills add Wcof/PMStudio --skill pm-studio
+npx skills add Wcof/pm-agent --skill pm-studio
 ```
 
 `--skill pm-studio` 选择单个前置入口，随包携带安装脚本、宿主说明与任务协议。该命令只安装 Skill，不自动注册 MCP 或 Hook。安装后对 Agent 说“用 PM Studio 初始化这个产品，配置当前宿主，先讨论商城需求”，Agent 必须执行随包安装器。
@@ -45,10 +45,10 @@ npx skills add /absolute/path/to/PMStudio --skill pm-studio
 以下为固定目标的项目级安装示例，本地源码和 GitHub 来源都可使用这些参数。
 
 ```sh
-npx skills add Wcof/PMStudio --skill pm-studio --agent codex
-npx skills add Wcof/PMStudio --skill pm-studio --agent claude-code
-npx skills add Wcof/PMStudio --skill pm-studio --agent codebuddy
-npx skills add Wcof/PMStudio --skill pm-studio --agent universal
+npx skills add Wcof/pm-agent --skill pm-studio --agent codex
+npx skills add Wcof/pm-agent --skill pm-studio --agent claude-code
+npx skills add Wcof/pm-agent --skill pm-studio --agent codebuddy
+npx skills add Wcof/pm-agent --skill pm-studio --agent universal
 ```
 
 WorkBuddy 桌面的实际项目目录为 `.workbuddy`，与 CodeBuddy CLI 分开；安装器会建立其 Skill 链接、命令和 Hook。使用 DeepSeek 的工具按实际宿主选择目标。`universal` 将文件写入共享的 `.agents/skills/`。其他宿主可原生导入整个 Skill 文件夹，或让 Agent 读取已安装的 `SKILL.md`。
@@ -80,7 +80,7 @@ Skill 本身是轻量指引。Agent 发现程序缺失时，按 [随包安装协
 使用 Rust 1.89 或更新版本，在仓库根执行。
 
 ```sh
-git clone https://github.com/Wcof/PMStudio.git
+git clone https://github.com/Wcof/pm-agent.git
 cd PMStudio
 cargo build --locked --release
 ./target/release/pm-studio --version

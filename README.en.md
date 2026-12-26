@@ -29,7 +29,7 @@ Install the portable [pm-studio skill](.agents/skills/pm-studio/SKILL.md) from G
 The skill installer requires Node.js 22.20 or later. Building the PM Studio runtime requires Git and Rust 1.89 or later. The agent checks these requirements using the included installation guide.
 
 ```sh
-npx skills add Wcof/PMStudio --skill pm-studio
+npx skills add Wcof/pm-agent --skill pm-studio
 ```
 
 This command installs Skill files only. On first use, ask your agent to initialize the product and configure its host; the Skill requires running the bundled installer. You can also run it directly:

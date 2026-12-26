@@ -28,8 +28,7 @@ pub fn launch(root: &Path, flags: &[String], explicit: bool) -> StudioResult<()>
             )
         })?;
     let mut cmd = Command::new("node");
-    cmd.arg(launcher)
-        .env("PM_AGENT_BIN", &exe);
+    cmd.arg(launcher).env("PM_AGENT_BIN", &exe);
     if explicit
         || (flags.iter().all(|s| s == "--no-open")
             && root.join(".pm-studio/project.json").is_file())

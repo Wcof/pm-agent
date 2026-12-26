@@ -146,7 +146,7 @@ AI 可通过 `workbench_protocol` 读取清单与数据格式，写插件目录�
 安装入口需要 Node.js 22.20 或更新版本。首次构建 PM Studio 程序需要 Git 和 Rust 1.89 或更新版本，Agent 会按安装指引检查环境。
 
 ```sh
-npx skills add Wcof/PMStudio --skill pm-studio
+npx skills add Wcof/pm-agent --skill pm-studio
 ```
 
 该命令只安装 Skill 文件。首次对 Agent 说“用 PM Studio 初始化当前项目并配置当前宿主”时，Agent 必须执行随包安装器。也可直接运行（将 `codex` 换成实际宿主；全部宿主用 `all`）：

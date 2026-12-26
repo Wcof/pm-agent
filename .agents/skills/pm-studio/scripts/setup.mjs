@@ -406,10 +406,10 @@ async function main() {
       sourceRevision = null;
     } else if (values.source || !fs.existsSync(binary)) {
       let source = values.source ? fs.realpathSync(path.resolve(values.source)) : projectPath(root, '.pm-studio/runtime/source');
-      if (!values.source && !fs.existsSync(source)) run('git', ['clone', '--depth', '1', 'https://github.com/Wcof/PMStudio.git', source], root, 180000);
+      if (!values.source && !fs.existsSync(source)) run('git', ['clone', '--depth', '1', 'https://github.com/Wcof/pm-agent.git', source], root, 180000);
       if (!values.source) {
         const origin = run('git', ['-C', source, 'remote', 'get-url', 'origin'], root).trim();
-        if (!['https://github.com/Wcof/PMStudio.git', 'https://github.com/Wcof/PMStudio'].includes(origin) || run('git', ['-C', source, 'status', '--porcelain'], root).trim()) throw new Error('自动安装目录中的源码来源或工作区状态不符合预期；请核对后显式使用 --source');
+        if (!['https://github.com/Wcof/pm-agent.git', 'https://github.com/Wcof/pm-agent'].includes(origin) || run('git', ['-C', source, 'status', '--porcelain'], root).trim()) throw new Error('自动安装目录中的源码来源或工作区状态不符合预期；请核对后显式使用 --source');
       }
       for (const file of ['Cargo.toml', 'Cargo.lock', 'build.rs', 'src', 'methods']) if (!fs.existsSync(path.join(source, file))) throw new Error(`源码缺少 ${file}`);
       if (!/^name\s*=\s*"pm-studio"\s*$/m.test(fs.readFileSync(path.join(source, 'Cargo.toml'), 'utf8'))) throw new Error('源码不是 pm-studio Rust 包');

@@ -1,4 +1,4 @@
-name: PM Studio CI
+name: PM Agent CI
 
 on:
   push:
@@ -18,16 +18,24 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
       - name: Setup Rust
         run: rustup toolchain install 1.89.0 --profile minimal --component rustfmt,clippy
 
-      - name: Validate PM Studio
+      - name: Validate PM Agent
         run: |
           cargo +1.89.0 fmt --check
           cargo +1.89.0 check --locked
           cargo +1.89.0 clippy --locked --all-targets -- -D warnings
           cargo +1.89.0 test --locked
           cargo +1.89.0 package --locked
+
+      - name: Architecture guard
+        run: node scripts/check_architecture_guard.mjs
 
       - name: Run V1 runtime and repository regression
         run: python3 -m unittest tests.test_post_generation_hook tests.test_repository_contract -v

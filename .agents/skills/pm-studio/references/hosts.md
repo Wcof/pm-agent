@@ -7,10 +7,10 @@ PM Studio 按宿主可执行的能力接入。模型提供推理，宿主提供�
 Skills CLI 支持按名称选择 Skill，以及项目级安装。安装命令在本次产品根目录执行，使用 `--skill pm-studio` 选择通用入口。选择的 Agent 决定 Skill 写入位置。
 
 ```sh
-npx skills add Wcof/PMStudio --skill pm-studio
+npx skills add Wcof/pm-agent --skill pm-studio
 ```
 
-使用本地开发源码时，将 `Wcof/PMStudio` 替换为源码的绝对路径。需要固定安装目标时加 `--agent`，自动化安装还可加 `--yes --copy`。Skills CLI 与运行程序分别检查 Node 和 Rust 的需求，Node 版本以所运行 CLI 的 `engines` 为准。
+使用本地开发源码时，将 `Wcof/pm-agent` 替换为源码的绝对路径。需要固定安装目标时加 `--agent`，自动化安装还可加 `--yes --copy`。Skills CLI 与运行程序分别检查 Node 和 Rust 的需求，Node 版本以所运行 CLI 的 `engines` 为准。
 
 | 宿主 | 安装目标与发现位置 | 调用方式 |
 | --- | --- | --- |

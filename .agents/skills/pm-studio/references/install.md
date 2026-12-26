@@ -78,7 +78,7 @@ node "/absolute/product/.pm-studio/runtime/hook.mjs" --root "/absolute/product" 
 需要取得源码时，从官方仓库克隆到本次产品的工具目录。以下路径需要替换为实际绝对路径，并遵循当前 shell 的引用方式。
 
 ```sh
-git clone https://github.com/Wcof/PMStudio.git "/absolute/product/.pm-studio/runtime/source"
+git clone https://github.com/Wcof/pm-agent.git "/absolute/product/.pm-studio/runtime/source"
 git -C "/absolute/product/.pm-studio/runtime/source" rev-parse HEAD
 cargo install --path "/absolute/product/.pm-studio/runtime/source" --locked --root "/absolute/product/.pm-studio/runtime"
 "/absolute/product/.pm-studio/runtime/bin/pm-studio" --version
