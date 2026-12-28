@@ -2,7 +2,9 @@
 
 # PM Studio
 
-PM Studio 4.9.0 是标准产品经理工作台：在现有 Agent 宿主中研讨需求、交付和迭代。4.9.0 在 4.8.1 的渐进披露与双速工作流基础上，新增 Scrum 用户故事 × 多端功能清单（feature-list.md）与 business-flow.md 单源模板、`doc_read(mode:"features"/"slice"/"flows")` 与 `project_open` 紧凑 features/flows 摘要，B 面独立「清单」「流程」Tab 与画布选区「✨ 让 AI 改这里」直改气泡；全量 54 工具 0 悬空 `$ref`、0 枚举损坏，核心 11 紧凑 JSON 9,138 B、全量 54 30,807 B。
+本仓提供 PM Studio 5.0.0 的本地核心、内置画布及宿主协议。在 Codex、Claude Code 或 DeepSeek Harness 的会话中提出需求，直接阅读文档、试用 HTML 原型并反馈修改。查看原型总览可用[内置画布](#内置画布)，以上操作无需安装 Persons Studio。
+
+当前版本的正式决策卡作答与人工签收仍通过工作台记录。通过会话直接确认的[产品原则](docs/pm-studio-product-consensus.md#standalone)已确定，支持进度见 [ROADMAP.md](ROADMAP.md#进行中与阻塞)。
 
 [安装与接入](INSTALL.md) · [3.0 工作台设计](docs/pm-studio-v3-design.md) · [工作台与插件协议](.agents/skills/pm-studio/references/workbench.md) · [内置画布](.agents/skills/pm-studio/references/canvas.md) · [方法目录](methods/README.md) · [2.0 完整设计](docs/pm-studio-v2-design.md) · [A 面与 B 面架构](docs/pm-studio-architecture.html#architecture) · [当前进度](ROADMAP.md) · [English](README.en.md)
 

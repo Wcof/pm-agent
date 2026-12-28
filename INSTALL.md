@@ -55,7 +55,9 @@ WorkBuddy 桌面的实际项目目录为 `.workbuddy`，与 CodeBuddy CLI 分开
 
 ## 打开本地工作台
 
-使用与当前 Skill 配套的程序打开工作台。从本仓库运行 `./target/debug/pm-studio studio /absolute/product` 启动默认的「工作台」首页（消息通知、人的待办、Agent 任务、统计指标、项目概览与插件管理），通过顶部「项目」进入原有项目列表。在已安装新版程序的项目中也可直接执行 `.pm-studio/runtime/bin/pm-studio studio`。旧安装的目录、Skill 和程序摘要仍与安装回执一致时，无需为浏览升级。仅初始化目录或复制 Skill 不会进入项目列表。工作台使用 Node.js 标准库，仅监听本机，按 Ctrl C 停止服务。最近项目路径保存在 `~/.pm-studio/recent.json`，工作台个人数据保存在 `~/.pm-studio/workbench/`，可用 `PM_STUDIO_HOME` 指定单独目录。浏览会读取已配置的个人库以核对修订，界面只列项目记录。打开画布会运行相应的网页，请选择可信项目。旧项目若把多个文件放在同一原型目录，导出 ZIP 前请核对文件清单。工作台插件协议见 [工作台参考](.agents/skills/pm-studio/references/workbench.md)；融入 DeepSeek Harness 的适配见 `adapters/dsh-workbench/` 与 `adapters/dsh-workbench-mcp/`。
+在宿主会话中处理需求、直接查看文件或使用[内置画布](#画布与宿主升级)时，可以跳过本节。
+
+`pm-studio studio` 需要另行安装 Persons Studio。可用 `PERSONS_STUDIO_DIR` 指向其目录。从本仓库运行 `./target/debug/pm-studio studio /absolute/product` 启动默认的「工作台」首页（消息通知、人的待办、Agent 任务、统计指标、项目概览与插件管理），通过顶部「项目」进入原有项目列表。在已安装新版程序的项目中也可直接执行 `.pm-studio/runtime/bin/pm-studio studio`。旧安装的目录、Skill 和程序摘要仍与安装回执一致时，无需为浏览升级。仅初始化目录或复制 Skill 不会进入项目列表。工作台使用 Node.js 标准库，仅监听本机，按 Ctrl C 停止服务。最近项目路径保存在 `~/.pm-studio/recent.json`，工作台个人数据保存在 `~/.pm-studio/workbench/`，可用 `PM_STUDIO_HOME` 指定单独目录。浏览会读取已配置的个人库以核对修订，界面只列项目记录。打开画布会运行相应的网页，请选择可信项目。旧项目若把多个文件放在同一原型目录，导出 ZIP 前请核对文件清单。工作台插件协议见 [工作台参考](.agents/skills/pm-studio/references/workbench.md)；融入 DeepSeek Harness 的适配见 `adapters/dsh-workbench/` 与 `adapters/dsh-workbench-mcp/`。
 
 ## 画布与宿主升级
 

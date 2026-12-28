@@ -30,6 +30,7 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 ## 进行中与阻塞
 
+- 2026-12-28 20:57 [D12 独立使用](docs/pm-studio-product-consensus.md#standalone)的会话确认待实现。当前正式决策卡作答与签收仍走工作台。需在无 Persons Studio 的真实宿主会话中验证直接作答、部分认可、打回修改和跨会话接续，确认仅查看不签收、版本变化后旧签收失效、切换入口无需重复确认。
 - 3.0 工作台已完成核心、首页、插件协议、示例、AI 接入与 DSH 适配 bundle；插件市场/远程插件、进程插件强隔离、首页卡片自定义布局和 DSH 桌面真实安装后的槽位渲染/工具调用仍待后续验收。
 - 2.5.0 接入静态 HTML 与本地资源。旧版安装器未完整留存，隔离升级使用实际 2.4.0 程序与模拟版本 1 工作区。候选核验后多文件配置写入中断的恢复仍待验证。任意动态组件反向编辑、外部设计包互导、开发服务器接入和全插件等价性未完成。真实宿主跨模型交付与视觉盲评尚缺。
 
@@ -43,6 +44,7 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 ## 最近完成
 
+- 2026-12-28 20:57 已确定[D12 独立使用](docs/pm-studio-product-consensus.md#standalone)原则，默认从宿主会话协作，直接查看成果，Persons Studio 提供可选工作台。项目约定与中英文使用说明已同步。
 - 2026-12-26 17:10 v5.2 P0-4 独立评审隔离证据：review-report 必填 `before_revision`/`after_revision`/`isolation_evidence`，三者与所审版本一致且基线无并发变动；`isolation_evidence: launch:<id>` 须对应真实 reviewer 启动记录（无越权、同任务同 run），作者自造报告报 AUTOPILOT_REVIEW_ISOLATION_INVALID；无发现须显式写明。
 - 2026-12-26 16:40 v5.2 08 启动器加固：固定 review/continue 模板 + 经验证 task_id/run_id/round，不执行外部输入正文；三类身份关联与前后业务修订、变更路径、delivery_status；reviewer 只读越权即 scope_violation 作废，进程退出 0 不等于业务交付成功；禁 shell 元字符与未知项目命令；本机 Claude Code / Codex CLI 能力只读核实见 `.tmp/v5-2-verify/08/host-cli-capabilities.md`（真实模型会话属兼容性专项）。
 - 2026-12-26 15:40 v5.2 P0-3 交付报告与收尾状态：`run-report` 必填 task_id、六节须有实质正文、禁自称已签收；报告 `artifact:/case:/decision:/review:` 引用须真实且属本轮；`applied_at` 必须有当前通过复验的 `artifact:/case:` 依据；`task_resume.autopilot.state` 区分等待决定／等待能力／执行失败／已验证／已签收。
@@ -62,6 +64,9 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 - 2026-12-26 10:30 v5.2 08 首版：新增 scripts/launch.mjs（launcher 配置显式选择、argv 数组无 shell、{root}/{prompt} 替换、限时、.pm-studio/runs/launch-*.json 记录并 setup 登记）；task_list 跳过 launch JSON 不再把其当 Task；真实宿主能力/互斥锁/越权判定仍待补。
 - 2026-12-26 10:20 v5.2 09 首版：新增 reject_tags.mjs（五类归因+旧标签映射）与 delivery_card.mjs（latest_delivery 缺失/错误/等待/过期/正常区分）并注册 server assets；A 面 latest_delivery 生产投影与完整 UI 仍待接。
 - 2026-12-26 10:10 v5.2 06 首版：新增 references/review.md、templates/review-report.md、src/doc/review_report.rs（template + 四节最小校验）并在 setup 登记；独立评审真正执行/越权回执/作者答复状态机仍待补。
+
+## 较早完成记录
+
 - 2026-12-26 10:00 v5.2 05b/05c（首版）：新增 references/templates/run-report.md 与 src/doc/run_report.rs 六节+template 校验，setup 登记；changes_prepare 允许 data_root/deliveries/*.md 合法 run-report（invalid → AUTOPILOT_REPORT_INVALID）；workflow_autopilot::finish_gates 在 autopilot task_finish 前检查报告存在（AUTOPILOT_REPORT_MISSING）/结构（AUTOPILOT_REPORT_INVALID）/needs_apply（AUTOPILOT_ANSWERS_UNAPPLIED）。
 - 2026-12-26 09:50 v5.2 05a 任务身份与承诺依据补全：TaskContract.run_id（显式） + Task.contract_basis 初版/修订前契约快照；autopilot task_start 必须有 _trace.task_id/run_id 且一致，缺身份 AUTOPILOT_IDENTITY_REQUIRED，同 run 冲突 AUTOPILOT_RUN_CONFLICT，同 task 重开 TASK_EXISTS；新增 Rust 测试。
 - 2026-12-26 09:40 v5.2 补正（01–04）：签收使用读取前 revision 提交（并发窗口归零）并核 verification_issues；概览复用 `reviewStatsFor` 与验收页统一逐项打回/待复核；调研页与概览一样有作答/入篮失败提示与 per-card localStorage 重试（刷新失败不清记录、多卡互不覆盖）；accept 特例限无选项 L1；capture-snapshot 对已签收画布整包保护（含 canvas.json，`skipped_signed_canvas`）；04 真实来源验证记待验（无获准钉钉/网页环境）；修掉 clippy literal-bool 断言。
@@ -90,9 +95,6 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 - 2026-12-16 17:41 画布新增「新增画板」：左侧画板列表旁的按钮可新建顶层空白 HTML 原稿（名称、宽度、高度，默认 1920×1080），创建后直接进入单页编辑并用「矩形」「文字」工具手动画；新画板自动进入 `canvas.json`、总览、演示、试用、导出与 `design_snapshot`。底层为 `project.save` 新增 `addBoard` 动作：校验名称与尺寸，找 `board-N.html` 无障碍文件名，写 HTML 模板和配置，失败回滚。
 - 2026-12-16 17:34 画布在「演示」旁新增「试用」视图：直接以整窗 iframe 打开当前画板的原稿 HTML（同一预览源、同一份 HTML/CSS/脚本，不生成截图或转译），可像真实用户一样点击、输入和跳转链接，不按画板顺序翻页；底部提供「重新开始」和「退出试用」。复用画布画板/状态模型与保留的 iframe 实例，单页、演示与试用切换不丢状态。
 - 2026-12-16 17:23 按用户要求将可编辑性工具改为提示型：`verify-editability.mjs` 去掉 passed 判定和失败退出码，只输出统计与 findings 提醒；规范文字改为可选提示、非硬性要求，保留 AI 自由发挥。
-
-## 较早完成记录
-
 - 2026-12-16 17:19 新增随包 `verify-editability.mjs` 可编辑性提示工具：真实浏览器逐画板统计 visible/anchored/text/editableText/unbackedText 与 findings（仅提醒）。
 - 2026-12-16 17:10 画布可编辑性前移到生成提示：prototype-plan 方法、任务协议与 canvas 手册以非硬性提示形式补充可编辑性要点，不设生成限制。
 - 2026-12-16 17:03 脚本生成元素也可删除：原先 Delete 对无 `data-pm-source` 的元素只给“暂不支持删除”，现按稳定路径选择器写入 `data-pm-overrides` 的 `display:none` 覆盖项并持久化（可撤销），新增 `deleteOverride` 源码函数与 JSON 动作。
@@ -109,6 +111,7 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 ## 最近验证
 
+- 2026-12-28 20:57 [D12 独立使用](docs/pm-studio-product-consensus.md#standalone)文档的链接、锚点、差异检查及架构守卫通过。复用本轮本地工作区隔离实测，阻断 PM 进程访问 Persons Studio 后，本地安装、MCP 改稿与重启接续、Chrome 中 4 个画板和预约交互通过。单独启动工作台返回 `PERSONS_STUDIO_NOT_FOUND`。未验证真实宿主会话签收。
 - 2026-12-26 17:10 v5.2 P0-4 验证：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 204 项通过（studio 135，新增隔离证据测试）；`node scripts/check_architecture_guard.mjs` PASS。
 - 2026-12-26 16:40 v5.2 08 加固验证：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 203 项通过（setup 33，新增身份/模板/越权/无报告断言）；`node scripts/check_architecture_guard.mjs` PASS。
 - 2026-12-26 15:40 v5.2 P0-3 验证：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 203 项通过（studio 134，新增 3 项）；`node scripts/check_architecture_guard.mjs` PASS。
@@ -128,6 +131,9 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 - 2026-12-25 22:10 复用调试 CLI 在隔离项目核对两条复盘，复现来源错引及换词未命中，见[实验记录](docs/pm-studio-v5-2-autopilot-revision.md#L110)。修订稿 25 处本地引用和表格、架构守卫均通过。
 - 2026-12-25 21:45 产品审查文档核对 106 个本地链接和锚点，架构守卫通过。隔离 CLI 与内存视图执行[七组案例](docs/pm-studio-v5-2-product-review.md#L178)，复现来源读取、签收版本、报告路径、启动记录、关联、认可误判及概览问题。未做真实宿主生成对照或双窗口并发验收。
 - 2026-12-25 21:05 v5.2 R3 同基线验证：`cargo fmt --check`、`cargo check --locked`、`cargo clippy --locked --all-targets -- -D warnings` 退出码 0；`cargo test --locked -- --test-threads=1` 180 项通过（lib 5 / doc 21 / setup 32 / studio 112 / workbench 10，新增 2）；`node scripts/check_architecture_guard.mjs` PASS；`node --test tests/project_studio.mjs tests/project_studio_views.mjs tests/workbench.mjs` 77 项通过（新增 1）；Python V1 35 项通过；`wc -c` 14,638 B；Core 10 7,471 B / Full 41 26,880 B 不变。
+
+## 较早验证记录
+
 - 2026-12-25 20:55 v5.2 R2 同基线验证：`cargo fmt --check`、`cargo check --locked`、`cargo clippy --locked --all-targets -- -D warnings` 退出码 0；`cargo test --locked -- --test-threads=1` 178 项通过；`node scripts/check_architecture_guard.mjs` PASS；`node --test tests/project_studio.mjs tests/project_studio_views.mjs tests/workbench.mjs` 76 项通过（新增 1 项）；Python V1 35 项通过；`wc -c` 14,638 B；Core 10 7,471 B / Full 41 26,880 B 不变。
 - 2026-12-25 20:40 v5.2 R1 同基线验证：`cargo fmt --check`、`cargo check --locked`、`cargo clippy --locked --all-targets -- -D warnings` 退出码 0；`cargo test --locked -- --test-threads=1` 178 项通过（lib 5 / doc 21 / setup 32 / studio 110 / workbench 10）；`node scripts/check_architecture_guard.mjs` PASS；`node --test tests/project_studio.mjs tests/project_studio_views.mjs tests/workbench.mjs` 75 项通过；`python3 -m unittest tests.test_post_generation_hook tests.test_repository_contract -q` 35 项通过；`wc -c` SKILL+workflow = 14,638 B；Core 10 = 7,471 B / Full 41 = 26,880 B 不变。
 - 2026-12-25 15:40 v5.1 全量验收（基线 2a8c857，3 个本地 Commit）：`cargo fmt --check` / `cargo check --locked` / `cargo clippy --locked --all-targets -- -D warnings` 退出码 0；`cargo test --locked -- --test-threads=1` 172 项通过（lib 5 / doc 21 / setup 32 / studio 104 / workbench 10）；`python3.11 -m unittest tests.test_post_generation_hook tests.test_repository_contract -q` 35 项通过；`node scripts/check_architecture_guard.mjs` PASS（31 browser assets、16 ratchet、6 L1 modules、0 node:*）；Core 10 = 7,471 B（0 增量）/ Full 41 = 26,880 B / 41 工具 / 0 新增命令；`SKILL.md` 3,991 + `workflow.md` 10,647 = 14,638 B（≤15,000），`reverse.md` 5,166 B；`node --test tests/project_studio.mjs tests/project_studio_views.mjs tests/workbench.mjs tests/canvas.mjs` 118 项通过；A-to-A 实测见 `.tmp/v5-1-verify/wp0/a2a/README.md`；证据 `.tmp/v5-1-verify/wp0/`。
@@ -144,9 +150,6 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 - 2026-12-16 17:55 画布源码迁移后：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings`、`cargo test --locked` 79 项、`tests/canvas.mjs` 14 项、`tests/project_studio.mjs`/`tests/workbench.mjs` 15 项通过；仓库内 `./target/debug/pm-studio canvas examples/room-booking --no-open` 由内嵌资源直接启动成功。
 - 2026-12-16 17:41 新增画板后：`tests/canvas.mjs` 14 项通过（新增 addBoard 单元用例与 new board dialog 浏览器用例：填名称/1280×720 创建、进入单页 pick、画板列表 5 块、iframe 1280×720、矩形拖画写入 `data-pm-added`）；`cargo test --locked` 79 项与 `cargo fmt --check` 通过。
 - 2026-12-16 17:34 试用视图后：`tests/canvas.mjs` 12 项通过（含 installed studio 用例的 #trial 进入、header 隐藏、Trial 工具条可见、在试用 iframe 内点击「新建预约」、重新开始清掉弹窗、退出回到总览）；`cargo test --locked` 79 项与 `cargo fmt --check` 通过。
-
-## 较早验证记录
-
 - 2026-12-16 17:23 提示型调整后：`tests/canvas.mjs` 12 项通过；editability 用例改为检查 findings（静态空、脚本生成非空）与 notes 非门禁。
 - 2026-12-16 17:19 可编辑性工具后：`tests/canvas.mjs` 12 项通过。
 - 2026-12-16 17:10 可编辑性生成约束后：方法与协议文档已同步（prototype-plan 方法、task workflow、canvas 手册）。
