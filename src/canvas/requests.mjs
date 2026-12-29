@@ -141,6 +141,51 @@ export function openRequests({ base, location, root, load }) {
     };
   }
 
+  function owned(item, run, now) {
+    return item.status === 'claimed' && typeof run === 'string' && item.run_id === run && now < (item.lease_expires_at || 0);
+  }
+
+  function transfer(item, run) {
+    if (run && (run === item.run_id || item.previous_runs?.includes(run))) {
+      throw codedError('REQUEST_NOT_OWNED', '过期或已移交的运行不能重新认领，请换新运行');
+    }
+    if (item.run_id) (item.previous_runs ??= []).push(item.run_id);
+    item.run_id = run;
+  }
+
+  // 在写锁和派单锁内核验每个目标，整个 M7 事务结束后才可接管或取消。
+  function withEditLease(body, save) {
+    if (body.owner !== 'ai' || !fs.existsSync(requestsFile)) return save(body);
+    return withRequestsLock(() => {
+      const state = readRequestsState();
+      const run = body.run_id;
+      const managed = typeof run === 'string' && state.requests.some((item) =>
+        item.run_id === run || item.previous_runs?.includes(run));
+      const now = Date.now();
+      const ops = body.action === 'batch' && Array.isArray(body.ops) ? body.ops : [body];
+      const renewed = new Set();
+      for (const op of ops) {
+        const file = op?.file ?? body.file;
+        const targets = state.requests.filter((item) => item.file === file);
+        const active = targets.filter((item) => owned(item, run, now));
+        if (!managed && !targets.some((item) => item.status === 'claimed')) continue;
+        if (!active.length) {
+          if (targets.some((item) => item.run_id === run && item.status === 'cancelled')) {
+            throw codedError('REQUEST_CANCELLED', '指令已被用户取消，不能写回');
+          }
+          throw codedError('REQUEST_NOT_OWNED', '请核对本次指令的画板文件、认领运行和租约');
+        }
+        if (['syncComponent', 'addBoard', 'deleteBoard', 'updateBoard', 'undo', 'redo', 'undoGroup'].includes(op.action)) {
+          throw codedError('REQUEST_NOT_OWNED', '本次画板派单不能写回其他文件或整组历史');
+        }
+        for (const item of active) renewed.add(item);
+      }
+      for (const item of renewed) item.lease_expires_at = now + REQUEST_LEASE_MS;
+      if (renewed.size) saveRequestsState(state);
+      return save(body);
+    });
+  }
+
   function requestsDispatch(input) {
     const action = typeof input?.action === 'string' ? input.action : 'list';
     if (action === 'create') return createRequest(input);
@@ -158,11 +203,11 @@ export function openRequests({ base, location, root, load }) {
         const state = readRequestsState();
         const item = requestById(state, input.id);
         const now = Date.now();
-        const expired = item.status === 'claimed' && now > (item.lease_expires_at || 0);
+        const expired = item.status === 'claimed' && now >= (item.lease_expires_at || 0);
         if (!(item.status === 'pending' || expired)) throw codedError('REQUEST_ALREADY_CLAIMED', '该画布指令已被其他 Agent 认领');
         item.status = 'claimed';
         item.actor = input.actor.trim().slice(0, 80);
-        item.run_id = input.run_id;
+        transfer(item, input.run_id);
         item.lease_expires_at = now + REQUEST_LEASE_MS;
         saveRequestsState(state);
         return requestClaimView(item);
@@ -172,7 +217,7 @@ export function openRequests({ base, location, root, load }) {
       return withRequestsLock(() => {
         const state = readRequestsState();
         const item = requestById(state, input.id);
-        if (!(item.status === 'claimed' && item.run_id === input.run_id && Date.now() <= (item.lease_expires_at || 0))) throw codedError('REQUEST_NOT_OWNED', '只有当前认领者可以续期');
+        if (!owned(item, input.run_id, Date.now())) throw codedError('REQUEST_NOT_OWNED', '只有当前认领者可以续期');
         item.lease_expires_at = Date.now() + REQUEST_LEASE_MS;
         saveRequestsState(state);
         return { request: item };
@@ -183,8 +228,9 @@ export function openRequests({ base, location, root, load }) {
         const state = readRequestsState();
         const item = requestById(state, input.id);
         ensure(item.status === 'claimed' || item.status === 'pending', 'REQUEST_NOT_CLAIMED');
+        if (input.run_id && !owned(item, input.run_id, Date.now())) throw codedError('REQUEST_NOT_OWNED', '只有当前认领者可以释放');
+        transfer(item, null);
         item.status = 'pending';
-        item.run_id = null;
         item.lease_expires_at = null;
         saveRequestsState(state);
         return { request: item };
@@ -207,7 +253,7 @@ export function openRequests({ base, location, root, load }) {
         const state = readRequestsState();
         const item = requestById(state, input.id);
         if (item.status === 'cancelled') throw codedError('REQUEST_CANCELLED', '指令已被用户取消，不能完成');
-        if (!(item.status === 'claimed' && item.run_id === input.run_id)) throw codedError('REQUEST_NOT_OWNED', '只有当前认领者可以完成该指令');
+        if (!owned(item, input.run_id, Date.now())) throw codedError('REQUEST_NOT_OWNED', '只有当前认领者可以完成该指令');
         ensure(typeof input.group_id === 'string' && validGroupId(input.group_id), 'complete 需要有效的 group_id');
         item.status = 'done';
         item.group_id = input.group_id;
@@ -222,7 +268,7 @@ export function openRequests({ base, location, root, load }) {
         const state = readRequestsState();
         const item = requestById(state, input.id);
         if (item.status === 'cancelled') throw codedError('REQUEST_CANCELLED', '指令已被用户取消');
-        if (!(item.status === 'claimed' && item.run_id === input.run_id)) throw codedError('REQUEST_NOT_OWNED', '只有当前认领者可以驳回该指令');
+        if (!owned(item, input.run_id, Date.now())) throw codedError('REQUEST_NOT_OWNED', '只有当前认领者可以驳回该指令');
         item.status = 'rejected';
         item.resolution_note = typeof input.reason === 'string' ? input.reason.slice(0, 2000) : (input.note || null);
         item.lease_expires_at = null;
@@ -231,12 +277,12 @@ export function openRequests({ base, location, root, load }) {
       });
     }
     if (action === 'renewByRun') {
-      // design_generation 同 run_id 自动续期（静默；不要求指令处于当前持有者状态）。
+      // 画布活动不允许恢复过期、取消或已移交的租约。
       return withRequestsLock(() => {
         const state = readRequestsState();
         let count = 0;
         for (const item of state.requests) {
-          if (item.status === 'claimed' && item.run_id === input.run_id) {
+          if (owned(item, input.run_id, Date.now())) {
             item.lease_expires_at = Date.now() + REQUEST_LEASE_MS;
             count++;
           }
@@ -255,5 +301,5 @@ export function openRequests({ base, location, root, load }) {
     return out;
   }
 
-  return { readRequestsState, requestsDispatch, createRequest, requestCounts };
+  return { readRequestsState, requestsDispatch, createRequest, requestCounts, withEditLease };
 }

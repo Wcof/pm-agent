@@ -141,67 +141,49 @@ pub struct Task {
     pub contract_basis: Vec<serde_json::Value>,
 }
 pub(crate) fn completion_issues(workspace: &Workspace, task: &Task) -> Vec<String> {
-    if task.status != TaskStatus::Completed {
-        return Vec::new();
-    }
-    let mut issues: Vec<String> = validate_delivery(workspace, task)
-        .err()
-        .map(|error| error.to_string())
-        .into_iter()
-        .collect();
-    issues.extend(workflow_autopilot::completion_issues(workspace, task));
-    issues
+    completion_checks(
+        task,
+        workflow_autopilot::DeliveryChecks::live(workspace),
+        || validate_delivery(workspace, task),
+    )
 }
-fn completion_issues_with_statuses(
+pub(crate) fn completion_issues_with_statuses(
     workspace: &Workspace,
     task: &Task,
     statuses: &BTreeMap<String, StudioResult<serde_json::Value>>,
 ) -> Vec<String> {
+    let checks = workflow_autopilot::DeliveryChecks {
+        workspace,
+        statuses: Some(statuses),
+    };
+    completion_checks(task, checks, || {
+        validate_delivery_with_statuses(workspace, task, statuses)
+    })
+}
+
+fn completion_checks(
+    task: &Task,
+    checks: workflow_autopilot::DeliveryChecks<'_>,
+    validate: impl FnOnce() -> StudioResult<()>,
+) -> Vec<String> {
     if task.status != TaskStatus::Completed {
         return Vec::new();
     }
-    let mut issues: Vec<String> = validate_delivery_with_statuses(workspace, task, statuses)
-        .err()
-        .map(|error| error.to_string())
-        .into_iter()
-        .collect();
-    issues.extend(workflow_autopilot::completion_issues(workspace, task));
-    issues
+    [
+        validate(),
+        workflow_autopilot::finish_with_checks(checks, task),
+    ]
+    .into_iter()
+    .filter_map(|result| result.err().map(|error| error.to_string()))
+    .collect()
 }
-/// 每次接续返回当前任务及失效依据，宿主根据材料继续执行。
-pub fn resume(workspace: &Workspace, id: &str) -> StudioResult<serde_json::Value> {
-    let task = read_task(workspace, id)?;
-    let inventory = memory::records(workspace)?;
-    let stale = invalidated_inputs(&task, &inventory);
-    let mut delivery_status = BTreeMap::new();
-    let mut checked_status = BTreeMap::new();
-    let mut unverified = Vec::new();
-    let mut rule_consumers = BTreeMap::<String, Vec<&str>>::new();
-    for artifact in &task.contract.artifacts {
-        let result = crate::delivery::status_with_inventory(workspace, artifact, &inventory);
-        let progress = crate::delivery::progress_from_result(workspace, artifact, &result);
-        if progress["state"] != "verified" {
-            unverified.push(artifact);
-        }
-        if let Some(path) = progress["rule_contract"].as_str() {
-            rule_consumers
-                .entry(path.to_owned())
-                .or_default()
-                .push(artifact);
-        }
-        delivery_status.insert(artifact, progress);
-        checked_status.insert(artifact.clone(), result);
-    }
-    let completion_issues = completion_issues_with_statuses(workspace, &task, &checked_status);
-    Ok(serde_json::json!({
-        "task":task, "invalidated_inputs":stale, "completion_issues":completion_issues,
-        "delivery_status":delivery_status,
-        "unverified_artifacts":unverified, "rule_consumers":rule_consumers,
-        "next_action":next_action(&task, !stale.is_empty() || !completion_issues.is_empty()),
-        "autopilot":workflow_autopilot::resume_view(workspace, &task),
-        "project_revision":workspace.snapshot()?.revision
-    }))
-}
+mod read;
+pub(crate) use read::brief_context;
+pub use read::{ListInput, ResumeInput, ResumeView, list, resume, resume_with_options};
+mod context;
+pub(crate) use context::source_basis;
+pub use context::{checkpoint, revise, set_status};
+use context::{next_action, start_context};
 pub fn start(
     workspace: &Workspace,
     id: &str,
@@ -219,16 +201,14 @@ pub fn start(
             "使用 task_resume 继续，或新建关联任务",
         ));
     }
-    let mut context = memory::retrieve(workspace, &contract.goal, 20, 20000)?;
-    let mut hits: Vec<String> = context.hits.iter().map(|hit| hit.id.clone()).collect();
-    hits.extend(contract.context_refs.clone());
-    hits.sort();
-    hits.dedup();
-    memory::attach_linked_corrections(workspace, &mut context, &mut hits)?;
+    ensure_run_available(workspace, id, &contract)?;
     let inventory = memory::records(workspace)?;
-    let inputs = memory::dependency_digests(&inventory, &hits)?;
+    let (context, hits) = start_context(workspace, &contract, &inventory)?;
+    let inputs = context::task_inputs(&inventory, &hits)?;
     validate_parent(workspace, id, &contract)?;
+    let new_product = crate::workflow_commitment::is_product(&contract);
     let stage = match contract.change_tier {
+        _ if new_product => Stage::Knowledge,
         ChangeTier::UiLocal => Stage::Delivery,
         ChangeTier::ScopedChange if !inventory.is_empty() => Stage::Delivery,
         ChangeTier::ScopedChange | ChangeTier::FullDelivery => Stage::Knowledge,
@@ -255,8 +235,10 @@ pub fn start(
         )]),
         history: Vec::new(),
         contract_basis: vec![serde_json::json!({
-            "kind": "initial", "autopilot": contract.autopilot, "run_id": contract.run_id,
+            "kind": "initial", "new_product":new_product, "commission":crate::review_policy::commission(workspace,id,&contract,&inventory)?, "goal": contract.goal, "change_tier":contract.change_tier,
+            "operation":operation_id, "features":crate::workflow_commitment::baseline(workspace)?, "baseline":crate::review_policy::baseline(workspace)?, "autopilot": contract.autopilot, "run_id": contract.run_id,
             "artifacts": contract.artifacts, "acceptance": contract.acceptance,
+            "request_risk": crate::review_policy::request_risk(&contract, &inventory),
             "context_refs": contract.context_refs
         })],
     };
@@ -265,39 +247,28 @@ pub fn start(
         serde_json::json!({"task":task,"context":context,"next_action":next_action(&task,false),"project_revision":workspace.snapshot()?.revision}),
     )
 }
-/// 检查点只接受当前阶段、任务修订及可解析来源，失败保留当前状态。
-pub fn checkpoint(
+/// 可先存已登记的试作，必需的研究、综合、修订和证据检查仍保留。
+pub(crate) fn save_checkpoint(
     workspace: &Workspace,
     id: &str,
     expected_revision: u64,
     stage: Stage,
     result: StageResult,
     operation_id: &str,
-) -> StudioResult<serde_json::Value> {
+) -> StudioResult<()> {
     let mut task = read_task(workspace, id)?;
     ensure_editable(&task, expected_revision)?;
     ensure_running(&task)?;
-    if stage != task.stage || stage == Stage::Finish {
-        let current = stage_name(task.stage);
-        let allowed = current;
-        let after = match task.stage {
-            Stage::Context => "knowledge",
-            Stage::Knowledge => "synthesis",
-            Stage::Synthesis if task.contract.artifacts.is_empty() => "finish",
-            Stage::Synthesis => "delivery",
-            Stage::Delivery => "validation",
-            Stage::Validation | Stage::Finish => "finish",
-        };
-        return Err(StudioError::new(
-            "STAGE_CONFLICT",
-            format!(
-                "阶段与当前任务不一致：current_stage={current}，allowed_next_stages=[{allowed}]，submitted_stage={}；当前阶段检查点通过后的下一阶段={after}",
-                stage_name(stage)
-            ),
-            &format!(
-                "重新读取 task_resume 后提交 current_stage={current}（allowed_next_stages=[{allowed}]）；当前阶段检查点通过后的下一阶段={after}"
-            ),
-        ));
+    let early = stage == Stage::Delivery
+        && matches!(task.stage, Stage::Knowledge | Stage::Synthesis)
+        && !task.results.contains_key("delivery")
+        && task
+            .contract
+            .artifacts
+            .iter()
+            .any(|id| crate::delivery::read_manifest(workspace, id).is_ok());
+    if !early {
+        workflow_autopilot::check_stage(&task, stage)?;
     }
     if result.summary.trim().is_empty() {
         return Err(StudioError::new(
@@ -308,9 +279,9 @@ pub fn checkpoint(
     }
     let inventory = memory::records(workspace)?;
     if stage == Stage::Context {
-        task.inputs = memory::dependency_digests(&inventory, &task.contract.context_refs)?;
+        task.inputs = context::task_inputs(&inventory, &task.contract.context_refs)?;
     } else {
-        ensure_current(workspace, &task)?;
+        ensure_current(workspace, &task, &inventory)?;
     }
     if result.activities.len() > 64 {
         return Err(StudioError::new(
@@ -434,12 +405,13 @@ pub fn checkpoint(
         validate_delivery(workspace, &task)?;
     }
     let direct = task.inputs.keys().cloned().collect::<Vec<_>>();
-    task.inputs
-        .extend(memory::dependency_digests(&inventory, &direct)?);
+    task.inputs = context::task_inputs(&inventory, &direct)?;
+    memory::provenance::ensure(workspace, &inventory, &task.inputs)?;
     task.results.insert(stage_name(stage).into(), result);
     task.stage = match stage {
         Stage::Context => Stage::Knowledge,
         Stage::Knowledge => Stage::Synthesis,
+        Stage::Synthesis if task.results.contains_key("delivery") => Stage::Validation,
         Stage::Synthesis => {
             if task.contract.artifacts.is_empty() {
                 Stage::Finish
@@ -447,31 +419,34 @@ pub fn checkpoint(
                 Stage::Delivery
             }
         }
+        Stage::Delivery if early => task.stage,
         Stage::Delivery => Stage::Validation,
         Stage::Validation | Stage::Finish => Stage::Finish,
     };
     task.status = TaskStatus::Running;
     task.revision += 1;
-    save_task(workspace, &task, operation_id, "保存阶段检查点")?;
-    resume(workspace, id)
+    save_task(workspace, &task, operation_id, "保存阶段检查点")
 }
-pub fn revise(
+pub(crate) fn save_revision(
     workspace: &Workspace,
     id: &str,
     expected_revision: u64,
     contract: TaskContract,
     basis: Option<&str>,
     operation_id: &str,
-) -> StudioResult<serde_json::Value> {
+) -> StudioResult<()> {
     validate_contract(&contract)?;
     validate_scope(workspace, &contract)?;
     let mut task = read_task(workspace, id)?;
     ensure_editable(&task, expected_revision)?;
     workflow_autopilot::ensure_identity_preserved(&task.contract, &contract)?;
+    ensure_run_available(workspace, id, &contract)?;
     validate_parent(workspace, id, &contract)?;
-    memory::dependency_digests(&memory::records(workspace)?, &contract.context_refs)?;
+    let inventory = memory::records(workspace)?;
+    context::task_inputs(&inventory, &contract.context_refs)?;
     task.contract_basis.push(serde_json::json!({
         "kind": "revise", "revision": task.revision,
+        "request_risk": crate::review_policy::request_risk(&contract, &inventory) || crate::review_policy::request_risk(&task.contract, &inventory),
         "basis": basis.unwrap_or(""),
         "previous": task.contract, "next": contract
     }));
@@ -487,18 +462,17 @@ pub fn revise(
         &task,
         operation_id,
         "更新任务范围并使阶段结果失效",
-    )?;
-    resume(workspace, id)
+    )
 }
 /// 等待、失败和取消保存明确原因，恢复不会抹去已有结果。
-pub fn set_status(
+pub(crate) fn save_status(
     workspace: &Workspace,
     id: &str,
     expected_revision: u64,
     status: TaskStatus,
     reason: String,
     operation_id: &str,
-) -> StudioResult<serde_json::Value> {
+) -> StudioResult<()> {
     let mut task = read_task(workspace, id)?;
     if status == TaskStatus::Cancelled
         && task.revision >= task.contract.max_steps
@@ -527,8 +501,7 @@ pub fn set_status(
         activities: Vec::new(),
     });
     task.revision += 1;
-    save_task(workspace, &task, operation_id, "更新任务运行状态")?;
-    resume(workspace, id)
+    save_task(workspace, &task, operation_id, "更新任务运行状态")
 }
 /// 完成前核对输入修订、实际产物和验收记录，再生成可读接续摘要。
 pub fn finish(
@@ -547,7 +520,7 @@ pub fn finish(
             "继续 task_resume 返回的步骤",
         ));
     }
-    ensure_current(workspace, &task)?;
+    ensure_current(workspace, &task, &memory::records(workspace)?)?;
     validate_delivery(workspace, &task)?;
     if task
         .results
@@ -654,6 +627,24 @@ fn validate_parent(workspace: &Workspace, id: &str, contract: &TaskContract) -> 
     Ok(())
 }
 
+fn ensure_run_available(ws: &Workspace, id: &str, contract: &TaskContract) -> StudioResult<()> {
+    let run = contract.run_id.as_deref().unwrap_or(id);
+    for path in ws.files(".pm-studio/runs")? {
+        if path.ends_with(".json")
+            && let Ok(task) = serde_json::from_str::<Task>(&ws.read(&path)?)
+            && task.id != id
+            && workflow_autopilot::run_id_of(&task) == run
+        {
+            return Err(StudioError::new(
+                "AUTOPILOT_RUN_CONFLICT",
+                run,
+                "同一 run_id 已关联另一个任务，继续原任务或使用独立运行身份",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn validate_contract(contract: &TaskContract) -> StudioResult<()> {
     if contract.goal.trim().is_empty()
         || contract.authorization_basis.trim().is_empty()
@@ -664,6 +655,9 @@ fn validate_contract(contract: &TaskContract) -> StudioResult<()> {
             "目标、授权依据和验收条件不能为空",
             "根据用户要求填写任务契约",
         ));
+    }
+    if let Some(run) = &contract.run_id {
+        validate_id(run)?;
     }
     for id in &contract.artifacts {
         validate_id(id)?;
@@ -759,15 +753,17 @@ fn ensure_running(task: &Task) -> StudioResult<()> {
 
 /// 同时检查旧版修订可能遗漏的显式上下文与已绑定的来源摘要。
 pub(crate) fn invalidated_inputs<'a>(
+    workspace: &Workspace,
     task: &'a Task,
     inventory: &BTreeMap<String, memory::ContextHit>,
 ) -> Vec<&'a String> {
+    let gaps = memory::provenance::issues(workspace, inventory, task.inputs.keys());
     let mut stale: Vec<&String> = task
         .inputs
         .iter()
-        .filter_map(|(id, expected)| match inventory.get(id) {
-            Some(hit) if &hit.digest == expected => None,
-            _ => Some(id),
+        .filter_map(|(id, expected)| {
+            (!memory::current_input(inventory.get(id), expected) || gaps.contains_key(id))
+                .then_some(id)
         })
         .collect();
     if task.stage != Stage::Context {
@@ -783,8 +779,12 @@ pub(crate) fn invalidated_inputs<'a>(
     stale
 }
 
-fn ensure_current(workspace: &Workspace, task: &Task) -> StudioResult<()> {
-    if let Some(id) = invalidated_inputs(task, &memory::records(workspace)?)
+fn ensure_current(
+    workspace: &Workspace,
+    task: &Task,
+    inventory: &BTreeMap<String, memory::ContextHit>,
+) -> StudioResult<()> {
+    if let Some(id) = invalidated_inputs(workspace, task, inventory)
         .into_iter()
         .next()
     {
@@ -797,7 +797,7 @@ fn ensure_current(workspace: &Workspace, task: &Task) -> StudioResult<()> {
     Ok(())
 }
 
-fn stage_name(stage: Stage) -> &'static str {
+pub(crate) fn stage_name(stage: Stage) -> &'static str {
     match stage {
         Stage::Context => "context",
         Stage::Knowledge => "knowledge",
@@ -830,7 +830,9 @@ fn validate_delivery_requirements(workspace: &Workspace, task: &Task) -> StudioR
         &task.contract.artifacts,
         &task.contract.acceptance,
     )?;
-    if task.contract.change_tier != ChangeTier::FullDelivery {
+    if task.contract.change_tier != ChangeTier::FullDelivery
+        && !crate::workflow_commitment::new_product(task)
+    {
         return Ok(());
     }
     let assessment = task
@@ -845,6 +847,18 @@ fn validate_delivery_requirements(workspace: &Workspace, task: &Task) -> StudioR
             )
         })?;
     knowledge::validate(workspace, assessment.clone())?;
+    if crate::workflow_commitment::new_product(task)
+        && assessment
+            .research
+            .as_ref()
+            .is_none_or(|r| matches!(r.mode, knowledge::ResearchMode::BoundedChange))
+    {
+        return Err(StudioError::new(
+            "RESEARCH_REQUIRED",
+            &task.id,
+            "新产品需实际研究或合法离线依据",
+        ));
+    }
     if let Some(research) = &assessment.research
         && matches!(
             research.mode,
@@ -872,71 +886,4 @@ fn validate_delivery_requirements(workspace: &Workspace, task: &Task) -> StudioR
         }
     }
     Ok(())
-}
-
-fn next_action(task: &Task, stale: bool) -> serde_json::Value {
-    let terminal = matches!(task.status, TaskStatus::Completed | TaskStatus::Cancelled);
-    let stage = if stale && !terminal {
-        Stage::Context
-    } else {
-        task.stage
-    };
-    let instruction = match stage {
-        Stage::Context => "检索内部知识，读取当前决定和原始资料，再提交上下文检查点。",
-        Stage::Knowledge => match task.contract.strategy {
-            Strategy::ModelFirst => {
-                "先展开角色、实体、流程、状态与异常，再实际研究相似产品；视觉借鉴须查看界面。新设计读取 prototype-plan 的 design-reuse.md，自主选择主体系和真实资产。model_first 只改变顺序；网络不可用时用 bundled 记录确切来源、摘要和限制。"
-            }
-            Strategy::SearchFirst => {
-                "从内部知识缺口生成检索问题，实际获取外部资料与相关界面，再补全领域结构。新设计读取 prototype-plan 的 design-reuse.md，比较任务适用性与真实资产。记录实际来源和失败；网络不可用时用 bundled 继续不依赖实时事实的设计。"
-            }
-        },
-        Stage::Synthesis => {
-            if task.contract.interaction == Interaction::Discuss {
-                "给出已展开的业务结构、建议和理由，与用户讨论项目差异，记录决定与未决问题。"
-            } else {
-                "在任务授权内自主综合，保存默认假设、研究观察与采用取舍；设计任务还记录主体系和实际资产。提交本阶段后再批量制作，不能绕过 Studio 记录宣称交付。"
-            }
-        }
-        Stage::Delivery => {
-            "对照用户原话和 delivery_status 核实全部交付。原型统一使用内置画布，按 prototype-plan 的 canvas.md 核对单页、总览和交互，接续时用 design_snapshot 查看待处理反馈。原型先用代表数据检验首屏能否支持核心决定，复用已选组件与 Token，观察并修正后扩展。登记产物与输入摘要，独立推进未阻塞项。"
-        }
-        Stage::Validation => {
-            "按 verification_cases 核对实际结果与证据，原型执行完整旅程、跨页状态及异常；visual_reviews 绑定截图、页面状态、视口和设计依据，记录具体观察与未解决问题。画布和 HTML 分别复审，几何检查不代替视觉。"
-        }
-        Stage::Finish => "调用 task_finish 核对完成条件并保存接续摘要。",
-    };
-    let methods = match stage {
-        Stage::Context => vec!["context-intake"],
-        Stage::Knowledge => vec!["knowledge-expansion", "market-research"],
-        Stage::Synthesis => vec!["assumption-review"],
-        Stage::Delivery => vec!["spec-plan", "prototype-plan"],
-        Stage::Validation => vec!["spec-plan", "prototype-plan", "implementation-alignment"],
-        Stage::Finish => vec!["handoff"],
-    };
-    let condition = match task.status {
-        TaskStatus::Cancelled => "任务已取消。继续工作时用 parent_id 创建关联任务。",
-        TaskStatus::Completed if stale => {
-            "历史任务已完成，当前依据或交付验证已失效。核对 invalidated_inputs 与 completion_issues，使用 parent_id 创建关联任务并重新验证。"
-        }
-        TaskStatus::Completed => "任务已完成。新需求使用 parent_id 创建关联任务。",
-        _ if task.revision >= task.contract.max_steps => {
-            "步数预算已用尽，可通过 task_status 取消或创建关联任务。"
-        }
-        _ if stale => "先调用 task_revise，重新建立上下文。",
-        TaskStatus::Running => "提交当前阶段的真实结果。",
-        _ => "解决等待或失败原因后，通过 task_status 恢复 running。",
-    };
-    let active =
-        task.status == TaskStatus::Running && !stale && task.revision < task.contract.max_steps;
-    serde_json::json!({
-        "stage":stage,"instruction":if active { instruction } else { condition },
-        "strategy":task.contract.strategy,"scope":task.contract.scope,"stale":stale,
-        "task_revision":task.revision,"inputs":task.inputs,"methods":if terminal { vec![] } else { methods },
-        "capabilities":match (active,stage) {
-            (true,Stage::Knowledge) => vec!["search"], (true,Stage::Validation) => vec!["browser","code"], _ => vec![]
-        },
-        "resume_condition":condition,"terminal":terminal,
-        "result_schema":{"summary":"实际结果","source_refs":"已记录来源 ID","assessment":"synthesis 阶段必须填写结构化综合结果","acceptance":"逐条契约验收及 evidence_refs","evidence":"实际执行证据","unresolved":"仍未解决的阻塞问题"}
-    })
 }

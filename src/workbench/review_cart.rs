@@ -560,6 +560,8 @@ pub fn handle(root: &Path, input: &Value) -> StudioResult<Value> {
                 reason: None,
                 source_plugin: Some("pm-workbench".into()),
                 project_root: Some(root.to_string_lossy().into_owned()),
+                expected_project_id: None,
+                operation_id: None,
             };
             let request_result = crate::workbench::requests::handle(root, &req_input)?;
             let request = if request_result["request"].is_object() {

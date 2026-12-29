@@ -237,6 +237,22 @@ function createEventHub(project) {
 }
 
 function workbench(project, preview, base, parent) {
+  // 仅通知本次启动的受信程序，浏览器不能指定目录、操作或授权。合并连写，保留最后一次通知。
+  const core = process.env.PM_STUDIO_CANVAS_CORE;
+  let saving = false, pending = false;
+  function committed() {
+    if (!core || !path.isAbsolute(core)) return;
+    if (saving) { pending = true; return; }
+    try {
+      const child = spawn(core, ['--root', base, 'canvas-committed'], { stdio: ['ignore', 'ignore', 'inherit'] });
+      saving = true;
+      child.on('error', () => console.error('原稿已保存，请核对本机保护状态。'));
+      child.once('close', () => {
+        saving = false;
+        if (pending) { pending = false; committed(); }
+      });
+    } catch { console.error('原稿已保存，请核对本机保护状态。'); }
+  }
   let rendering = false;
   const hub = createEventHub(project);
   return async (req, res, name, origin) => {
@@ -281,6 +297,7 @@ function workbench(project, preview, base, parent) {
         safeInput._browser_unlock = true;
       }
       const saved = { ...(await project.saveAsync(safeInput)), preview };
+      if (saved.affected?.files?.length) committed();
       hub.notify();
       return reply(res, saved);
     }
@@ -303,6 +320,7 @@ function workbench(project, preview, base, parent) {
       ensure(!fs.existsSync(assetsDir) || fs.lstatSync(assetsDir).isDirectory() && !fs.lstatSync(assetsDir).isSymbolicLink(), 'assets 不能是符号链接');
       fs.mkdirSync(assetsDir, { recursive: true });
       fs.writeFileSync(path.join(assetsDir, safeName), bytes, { flag: 'wx' });
+      committed();
       hub.notify();
       return reply(res, { path: 'assets/' + safeName, bytes: bytes.length, kind });
     }

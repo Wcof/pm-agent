@@ -62,7 +62,16 @@ export async function measure(payload, { timeoutMs = 15000 } = {}) {
         res.writeHead(404).end();
       }
     });
-    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await new Promise((resolve, reject) => {
+      const failed = error => reject(['EPERM', 'EACCES'].includes(error.code)
+        ? makeError('MEASURE_UNAVAILABLE', '当前环境不允许监听本机预览端口：' + error.message)
+        : error);
+      server.once('error', failed);
+      server.listen(0, '127.0.0.1', () => {
+        server.off('error', failed);
+        resolve();
+      });
+    });
     const origin = 'http://127.0.0.1:' + server.address().port;
 
     let pw;

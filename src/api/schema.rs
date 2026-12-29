@@ -471,10 +471,7 @@ pub(super) fn restore_compact_schema_hints(name: &str, value: &mut Value) {
     };
     if name == "design_edit" {
         if let Some(change) = properties.get_mut("change").and_then(Value::as_object_mut) {
-            change.insert(
-                "description".into(),
-                json!("change 为对象，必填 change.action；合法值见 enum，其余字段随 action。"),
-            );
+            change.insert("description".into(), json!("必填 change.action，见 enum。"));
         }
         if let Some(version) = properties
             .get_mut("schema_version")

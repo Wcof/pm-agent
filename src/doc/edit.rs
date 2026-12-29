@@ -514,13 +514,20 @@ pub(super) fn apply_single_edit(
             let content =
                 strip_duplicate_heading(&op.content.clone().unwrap_or_default(), &heading);
             let mut replacement: Vec<String> = vec![heading];
-            let trimmed = content.trim_end_matches('\n');
+            // 保留原章节的段首、段尾分隔和文件末尾换行，避免局部改字移动空行。
+            let body = &doc.lines[section.start + 1..splice_end];
+            let leading = body.iter().take_while(|s| s.is_empty()).count();
+            let trailing = body[leading..]
+                .iter()
+                .rev()
+                .take_while(|s| s.is_empty())
+                .count();
+            let trimmed = content.trim_matches('\n');
             if !trimmed.is_empty() {
+                replacement.extend_from_slice(&body[..leading]);
                 replacement.extend(trimmed.split('\n').map(str::to_owned));
             }
-            if own_only && splice_end < section.end {
-                replacement.push(String::new());
-            }
+            replacement.extend_from_slice(&body[body.len() - trailing..]);
             let mut lines = doc.lines.clone();
             lines.splice(section.start..splice_end, replacement);
             Ok(lines.join("\n"))

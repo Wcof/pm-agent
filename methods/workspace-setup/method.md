@@ -1,28 +1,28 @@
 # workspace-setup
 
-重构配置，统一根目录。
+为独立 Agent 或 Bot 接入项目。
 
 ## 适用与输入
 
-根据用户目标由 method_search 发现。输入为当前 TaskContract、相关 ContextBundle、已有产物和宿主实际可用能力。知识来源需要保留稳定 ID。
+先识别本次任务是否需要持久化，再核对宿主可用工具、用户授权和目标目录。
 
 ## 业务步骤
 
-1. 核对项目根、产物目录和已存在配置，已有项目用 project_open 读取有效修订。
-2. Demo 使用独立工作区。持续项目保留源文件与历史产物，先用 import_discover 读取 V1 配置和文件盘点。配置冲突按用户当前意图选择 rules_file 或 artifact_root。按导入批次调用 import_prepare 查看映射和原文，再提交。
-3. 个人库以用户指定绝对路径登记。第一次使用保留空知识库状态，已有 Markdown 直接参与检索。
-4. 回读 project_id、mode、data_root 和 revision，记录用户请求的交付范围。
+1. 仅研讨或在会话中起草时，直接处理。需要项目文件时，先用已有 CLI 或 MCP 调 project_open 核对根目录与配置。绑定不符时停止该项目写入。
+2. 首次初始化需有明确授权。从通用 Skill 目录运行 node scripts/setup.mjs --root /absolute/product --hosts standalone。使用项目内程序和共享 Skill。只有指定宿主需要时才配置宿主适配。
+3. 持续项目沿用原稿和历史，Demo 单独建目录。确需迁移时用 v1_import 的 discover 盘点，再预览导入映射，确认后提交。个人资料仅依本机授权按需检索，旧路径不能授予访问权。
+4. 回读项目编号、模式、数据目录和修订，确认与本次委托相符。分清本地协议探测与宿主会话实测。
 
 ## 参考材料
 
-需要具体公式、字段或示例时，使用 method_read 的 reference 参数读取下列材料。参考原文中的 V1 调度、固定交付集合和路径约定属于历史版本。当前任务采用 TaskContract、NextAction 和本方法的步骤。
+需要具体公式、字段或示例时，使用 method_read 的 reference 参数读取下列材料。参考原文中的 V1 调度、固定交付集合和路径约定属于历史版本。按当前委托和随包任务协议执行。
 
 - `v1-source.md`。V1 业务原文与历史流程。当前执行协议在 method.md 中。
 - `setup-walkthrough.md`。业务结构、字段或示例参考 setup-walkthrough
 
 ## 结果与持续更新
 
-分析结果通过 StageResult 保存。综合阶段填写 Assessment，结论关联 source_refs，阻塞问题列入 unresolved。长期决定保存采纳依据，默认取舍以假设记录。产物登记输入摘要，逐条验收引用真实证据，task_finish 检查通过后结束。下一轮从当前修订继续。
+短任务直接交付。使用任务账本时保存实际结果、引用和阻塞项。新会话先复核当前版本。
 
 ## 来源
 

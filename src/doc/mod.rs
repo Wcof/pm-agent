@@ -6,6 +6,40 @@ mod edit;
 mod features;
 mod flows;
 mod parse;
+
+pub(crate) fn feature_rows(text: &str) -> Vec<Value> {
+    parse_feature_tables(&parse_doc(text)).features
+}
+
+pub(crate) fn has_process(text: &str) -> bool {
+    flows::mermaid_code_blocks(text).iter().any(|(_, _, code)| {
+        code.lines().any(|l| {
+            !l.trim().starts_with("%%")
+                && (l.contains("->") || l.contains("-->") || l.contains("==>"))
+        })
+    }) || (document_doc_type(text).as_deref() == Some("business-flow")
+        && text
+            .lines()
+            .filter(|l| {
+                l.trim().starts_with("- ")
+                    || l.trim()
+                        .split_once(". ")
+                        .is_some_and(|(n, _)| n.parse::<usize>().is_ok())
+            })
+            .count()
+            >= 2)
+}
+
+pub(crate) fn has_prd_rules(text: &str) -> bool {
+    let parsed = parse_doc(text);
+    !parsed.rules.is_empty()
+        && parsed.diagnostics.is_empty()
+        && parsed
+            .rules
+            .iter()
+            .all(|r| r["decision"].as_str().is_some_and(|s| !s.trim().is_empty()))
+}
+
 mod read;
 pub mod review_report;
 pub mod run_report;
@@ -48,8 +82,8 @@ use features::{doc_read_features, feature_matches_filter, parse_feature_tables};
 use flows::{
     available_boards, board_bound_sections, contains_rule_token, doc_read_flows,
     explicit_board_bindings, global_section_slice, matched_rule_objects, normalize_board_token,
-    own_end, requested_boards, rule_token_matches, section_by_anchor, section_json, section_text,
-    slice_section_value, text_by_anchor,
+    own_end, referenced_rules, requested_boards, requested_rules, rule_token_matches,
+    section_by_anchor, section_json, section_text, slice_section_value, text_by_anchor,
 };
 use parse::{ParsedDoc, heading_parts, parse_doc, split_anchor};
 use read::{read_comments, read_history};
@@ -99,9 +133,10 @@ pub(super) fn checked_doc(root: &Path, path: &str) -> StudioResult<PathBuf> {
 pub(super) fn read_doc_text(root: &Path, path: &str) -> StudioResult<(String, String)> {
     let file = checked_doc(root, path)?;
     let bytes = fs::read(&file)?;
-    let text = String::from_utf8(bytes.clone())
+    let text = String::from_utf8(bytes)
         .map_err(|_| StudioError::new("INVALID_ENCODING", path, "PRD 必须是 UTF-8 文本"))?;
-    Ok((text, digest(&bytes)))
+    let file_digest = digest(text.as_bytes());
+    Ok((text, file_digest))
 }
 
 pub(super) fn sidecar_path(path: &str) -> String {
@@ -136,4 +171,35 @@ pub(super) fn save_sidecar_json(dir: &Path, name: &str, value: &Value) -> Studio
     fs::write(&temporary, &bytes)?;
     fs::rename(&temporary, &path)?;
     Ok(())
+}
+
+pub(crate) struct DocumentLinks {
+    pub features: Vec<Value>,
+    pub diagrams: Vec<Value>,
+    pub sections: Vec<(String, String, bool)>,
+}
+
+/// 影响分析与项目检索使用同一次原稿读取，避免三种视图跨版本拼接。
+pub(crate) fn document_links(root: &Path, path: &str, text: &str) -> StudioResult<DocumentLinks> {
+    let doc = parse_doc(text);
+    let diagrams = if text.contains("mermaid") {
+        // 沿用原 flows 入口的文件与侧车路径检查。
+        checked_doc(root, path)?;
+        sidecar_dir(root, path)?;
+        flows::flow_diagrams(text, &doc)
+    } else {
+        Vec::new()
+    };
+    let sections = doc
+        .sections
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.explicit)
+        .map(|(i, s)| (s.anchor.clone(), section_text(&doc, i), s.is_rule))
+        .collect();
+    Ok(DocumentLinks {
+        features: parse_feature_tables(&doc).features,
+        diagrams,
+        sections,
+    })
 }

@@ -87,17 +87,27 @@ pub fn studio_doc_diff(root: &Path, path: &str) -> StudioResult<Value> {
     let root = root.canonicalize()?;
     let (text, file_digest) = read_doc_text(&root, path)?;
     let dir = sidecar_dir(&root, path)?;
-    let baseline = match read_sync_baseline(&dir) {
+    diff_view(&dir, path, &text, &file_digest, None)
+}
+
+fn diff_view(
+    dir: &Path,
+    path: &str,
+    text: &str,
+    file_digest: &str,
+    current: Option<&ParsedDoc>,
+) -> StudioResult<Value> {
+    let baseline = match read_sync_baseline(dir) {
         Some(value) => value,
         None => {
-            write_sync_baseline(&dir, &text, &file_digest)?;
+            write_sync_baseline(dir, text, file_digest)?;
             return Ok(json!({
                 "path": norm(path), "changed_sections": [], "added_lines": 0, "removed_lines": 0,
                 "has_diff": false, "baseline_created": true, "file_digest": file_digest,
             }));
         }
     };
-    if baseline["digest"].as_str() == Some(file_digest.as_str()) {
+    if baseline["digest"].as_str() == Some(file_digest) {
         return Ok(json!({
             "path": norm(path), "changed_sections": [], "added_lines": 0, "removed_lines": 0,
             "has_diff": false, "file_digest": file_digest,
@@ -105,9 +115,16 @@ pub fn studio_doc_diff(root: &Path, path: &str) -> StudioResult<Value> {
     }
     let old_text = baseline["text"].as_str().unwrap_or("");
     let old_doc = parse_doc(old_text);
-    let new_doc = parse_doc(&text);
+    let parsed;
+    let new_doc = match current {
+        Some(doc) => doc,
+        None => {
+            parsed = parse_doc(text);
+            &parsed
+        }
+    };
     let old_sections = section_digest_map(&old_doc);
-    let new_sections = section_digest_map(&new_doc);
+    let new_sections = section_digest_map(new_doc);
     let mut changed_sections = Vec::new();
     for (anchor, (title, after)) in &new_sections {
         let before = old_sections
@@ -131,7 +148,7 @@ pub fn studio_doc_diff(root: &Path, path: &str) -> StudioResult<Value> {
             }));
         }
     }
-    let (removed_lines, added_lines) = line_change_counts(old_text, &text);
+    let (removed_lines, added_lines) = line_change_counts(old_text, text);
     Ok(json!({
         "path": norm(path),
         "changed_sections": changed_sections,
@@ -146,46 +163,27 @@ pub fn studio_doc_diff(root: &Path, path: &str) -> StudioResult<Value> {
 /// 不新增共享 MCP 工具；任何 mode 的返回结构仍与独立 doc_read 命令一致。
 pub fn studio_doc_bundle(root: &Path, path: &str) -> StudioResult<Value> {
     let root = root.canonicalize()?;
-    let read = |mode: &str, anchors: Option<Vec<String>>| {
-        doc_read(
-            &root,
-            &DocReadInput {
-                path: path.to_owned(),
-                mode: Some(mode.to_owned()),
-                anchors,
-                anchor: None,
-                line_range: None,
-                board: None,
-                boards: None,
-                rule_ids: None,
-                include_global: None,
-                ..Default::default()
-            },
-        )
-    };
-    let outline = read("outline", None)?;
-    let file_digest = outline["file_digest"].clone();
-    let anchors: Vec<String> = outline["sections"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|section| section["anchor"].as_str().map(str::to_owned))
-        .filter(|anchor| !anchor.is_empty())
+    let (text, file_digest) = read_doc_text(&root, path)?;
+    let dir = sidecar_dir(&root, path)?;
+    let doc = parse_doc(&text);
+    let raw_comments = read_comments(&dir);
+    let counts = read::comment_counts(&raw_comments);
+    let outline = read::outline_view(path, &file_digest, &text, &doc, &counts);
+    // 与逐个按锚点读取一致，重复显式锚点仍指向首次出现的位置。
+    let mut first = BTreeMap::new();
+    let sections: Vec<_> = doc
+        .sections
+        .iter()
+        .enumerate()
+        .map(|(index, section)| {
+            let target = *first.entry(section.anchor.as_str()).or_insert(index);
+            section_json(&doc, target, &counts, true)
+        })
         .collect();
-    let mut sections = Vec::new();
-    for chunk in anchors.chunks(16) {
-        let mut got = read("section", Some(chunk.to_vec()))?;
-        sections.extend(
-            got["sections"]
-                .as_array_mut()
-                .map(std::mem::take)
-                .unwrap_or_default(),
-        );
-    }
-    let contract = read("contract", None)?;
-    let comments = read("comments", None)?;
-    let history = read("history", None)?;
-    let diff = studio_doc_diff(&root, path)?;
+    let contract = read::contract_view(path, &file_digest, &doc);
+    let comments = read::comments_view(path, &file_digest, &raw_comments);
+    let history = read::history_view(path, &file_digest, &dir)?;
+    let diff = diff_view(&dir, path, &text, &file_digest, Some(&doc))?;
     Ok(json!({
         "path": norm(path),
         "file_digest": file_digest,

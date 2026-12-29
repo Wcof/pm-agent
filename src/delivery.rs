@@ -7,7 +7,7 @@ pub mod verification;
 use crate::{
     contracts::{ChangeSet, FileChange, StudioError, StudioResult, digest, validate_id},
     memory,
-    workspace::Workspace,
+    workspace::{ArtifactDigests, Workspace},
 };
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
@@ -30,6 +30,8 @@ pub struct ArtifactManifest {
     pub path: String,
     pub input_digests: BTreeMap<String, String>,
     pub artifact_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration: Option<String>,
     #[serde(default)]
     pub verification_digest: String,
     #[serde(default)]
@@ -428,6 +430,7 @@ pub fn register(
     }
     let inventory = memory::records(workspace)?;
     let input_digests = memory::dependency_digests(&inventory, &inputs)?;
+    memory::provenance::ensure(workspace, &inventory, &input_digests)?;
     for (reference, expected) in &input_digests {
         if generation_inputs.get(reference) != Some(expected) {
             return Err(StudioError::new(
@@ -436,7 +439,7 @@ pub fn register(
                 "提供生成时实际使用的完整输入摘要，变化后重新生成",
             ));
         }
-        if inventory[reference].record.status == memory::RecordStatus::Superseded {
+        if inventory[reference].record.superseded() {
             return Err(StudioError::new(
                 "STALE_INPUT",
                 reference,
@@ -499,7 +502,7 @@ pub fn register(
         .chain(supporting_files)
         .chain(prototype_pages.values().cloned())
         .collect::<BTreeSet<_>>();
-    let files = collect_file_digests(workspace, kind, &path, paths)?;
+    let files = collect_file_digests(workspace, kind, &path, paths, None)?;
     if files.values().any(String::is_empty) {
         return Err(StudioError::new(
             "INVALID_ARTIFACT",
@@ -508,6 +511,7 @@ pub fn register(
         ));
     }
     let mut manifest = ArtifactManifest {
+        registration: Some(operation_id.to_owned()),
         schema_version: 3,
         id: id.into(),
         kind,
@@ -535,6 +539,13 @@ pub fn register(
         validate_existing_template_prds(workspace, Some(&manifest))?;
     }
     manifest.verification_digest = verification::contract_digest(&manifest)?;
+    if let Some(prior) = existing
+        && prior.artifact_digest == manifest.artifact_digest
+        && prior.input_digests == manifest.input_digests
+        && prior.verification_digest == manifest.verification_digest
+    {
+        manifest.registration = prior.registration;
+    }
     save_manifest(workspace, &manifest, operation_id, "登记产物与生成基线")?;
     let mut result = serde_json::to_value(manifest)?;
     crate::canvas_diag::attach(workspace, &mut result)?;
@@ -561,6 +572,17 @@ pub fn check(
         ));
     }
     let mut manifest = read_manifest(workspace, id)?;
+    let inventory = memory::records(workspace)?;
+    memory::provenance::ensure(workspace, &inventory, &manifest.input_digests)?;
+    for (reference, digest) in &manifest.input_digests {
+        if !memory::current_input(inventory.get(reference), digest) {
+            return Err(StudioError::new(
+                "STALE_INPUT",
+                reference,
+                "核对变化的依据，更新受影响的原稿和用例后重新登记并复验",
+            ));
+        }
+    }
     verification::validate_manifest(&manifest)?;
     verification::verify_rule_contract(workspace, &manifest)?;
     validate_existing_template_prds(workspace, None)?;
@@ -568,7 +590,8 @@ pub fn check(
     let paths = std::iter::once(manifest.path.clone())
         .chain(manifest.file_digests.keys().cloned())
         .collect();
-    let current_files = collect_file_digests(workspace, manifest.kind, &manifest.path, paths)?;
+    let current_files =
+        collect_file_digests(workspace, manifest.kind, &manifest.path, paths, None)?;
     let current = artifact_digest(&current_files)?;
     if current != manifest.artifact_digest {
         return Err(StudioError::new(
@@ -693,43 +716,46 @@ pub fn status_with_options(
 ) -> StudioResult<serde_json::Value> {
     let manifest = read_manifest(workspace, id)?;
     let inventory = memory::records(workspace)?;
-    status_with_manifest(workspace, id, verbose, &manifest, &inventory)
+    status_with_manifest(workspace, id, verbose, &manifest, &inventory, None)
 }
 
-/// resume 已读取全量知识目录，复用同一份 inventory 避免逐产物重复扫描。
+/// 接续复用当前知识目录，将同次读取的规则交给来源核对，避免再次读取登记。
 pub(crate) fn status_with_inventory(
     workspace: &Workspace,
     id: &str,
     inventory: &BTreeMap<String, memory::ContextHit>,
-) -> StudioResult<serde_json::Value> {
+) -> StudioResult<(serde_json::Value, Vec<verification::BusinessRule>)> {
     let manifest = read_manifest(workspace, id)?;
-    status_with_manifest(workspace, id, false, &manifest, inventory)
+    let status = status_with_manifest(workspace, id, false, &manifest, inventory, None)?;
+    Ok((status, manifest.business_rules))
 }
 
-fn status_with_manifest(
+pub(crate) fn status_with_manifest(
     workspace: &Workspace,
     id: &str,
     verbose: bool,
     manifest: &ArtifactManifest,
     inventory: &BTreeMap<String, memory::ContextHit>,
+    artifacts: Option<&ArtifactDigests<'_>>,
 ) -> StudioResult<serde_json::Value> {
     let mut stale = manifest
         .input_digests
         .iter()
-        .filter_map(|(id, expected)| {
-            if inventory.get(id).is_some_and(|hit| &hit.digest == expected) {
-                None
-            } else {
-                Some(id.clone())
-            }
-        })
+        .filter(|(id, expected)| !memory::current_input(inventory.get(*id), expected))
+        .map(|(id, _)| id.clone())
         .collect::<Vec<_>>();
     let paths = std::iter::once(manifest.path.clone())
         .chain(manifest.file_digests.keys().cloned())
         .collect();
-    let files = collect_file_digests(workspace, manifest.kind, &manifest.path, paths)?;
+    let files = collect_file_digests(workspace, manifest.kind, &manifest.path, paths, artifacts)?;
     let current = artifact_digest(&files)?;
-    let mut verification_issues = Vec::new();
+    let original_issues =
+        memory::provenance::issues(workspace, inventory, manifest.input_digests.keys());
+    stale.extend(original_issues.keys().cloned());
+    let mut verification_issues: Vec<_> = original_issues
+        .iter()
+        .map(|(id, state)| format!("原文需复核 {id} ({state})"))
+        .collect();
     if let Err(error) = verification::validate_manifest(manifest) {
         verification_issues.push(error.to_string());
     }
@@ -760,7 +786,13 @@ fn status_with_manifest(
             }
         }
         for (path, expected) in &report.evidence_digests {
-            if !workspace.exists(path)? || &digest(&workspace.read_bytes(path)?) != expected {
+            // 自动内容报告绑定的就是产物文件。独立验收材料仍单独重读并核对。
+            let content = if report.check == "content" && files.contains_key(path) {
+                artifacts
+            } else {
+                None
+            };
+            if !workspace.exists(path)? || &workspace.file_digest(path, content)?.1 != expected {
                 stale.push(path.clone());
             }
         }
@@ -785,7 +817,7 @@ fn status_with_manifest(
         return Ok(serde_json::json!({
             "id": id,
             "current": stale.is_empty(),
-            "stale_inputs": stale,
+            "stale_inputs": stale,"original_issues":original_issues,
             "missing_or_failed_checks": missing,
             "verification_issues": verification_issues,
             "passed": passed,
@@ -837,7 +869,7 @@ fn status_with_manifest(
     Ok(serde_json::json!({
         "id": id,
         "current": stale.is_empty(),
-        "stale_inputs": stale,
+        "stale_inputs": stale,"original_issues":original_issues,
         "missing_or_failed_checks": missing,
         "verification_issues": verification_issues,
         "passed": passed,
@@ -852,6 +884,7 @@ fn collect_file_digests(
     kind: ArtifactKind,
     entry: &str,
     mut paths: BTreeSet<String>,
+    artifacts: Option<&ArtifactDigests<'_>>,
 ) -> StudioResult<BTreeMap<String, String>> {
     if kind == ArtifactKind::Prototype {
         crate::design::extend_files(workspace, entry, &mut paths)?;
@@ -867,8 +900,8 @@ fn collect_file_digests(
     let mut bytes = 0;
     for path in &paths {
         let fingerprint = if workspace.exists(path)? {
-            let content = workspace.read_bytes(path)?;
-            bytes += content.len();
+            let (size, hash) = workspace.file_digest(path, artifacts)?;
+            bytes += size;
             if bytes > 64 * 1024 * 1024 {
                 return Err(StudioError::new(
                     "SIZE_LIMIT",
@@ -876,7 +909,7 @@ fn collect_file_digests(
                     "按独立交付物拆分",
                 ));
             }
-            digest(&content)
+            hash
         } else {
             String::new()
         };
@@ -895,49 +928,7 @@ fn artifact_digest(files: &BTreeMap<String, String>) -> StudioResult<String> {
 }
 
 /// 求依赖闭包，返回需要重新生成或复核的记录及产物。
-pub fn impact(workspace: &Workspace, changed: Vec<String>) -> StudioResult<serde_json::Value> {
-    let inventory = memory::records(workspace)?;
-    let mut affected: BTreeSet<String> = changed.into_iter().collect();
-    loop {
-        let size = affected.len();
-        for hit in inventory.values() {
-            if hit
-                .record
-                .source_refs
-                .iter()
-                .any(|id| affected.contains(id))
-                || hit.record.relations.iter().any(|relation| {
-                    matches!(
-                        relation.kind,
-                        memory::RelationKind::DependsOn | memory::RelationKind::DerivedFrom
-                    ) && affected.contains(&relation.target)
-                })
-            {
-                affected.insert(hit.id.clone());
-            }
-        }
-        if size == affected.len() {
-            break;
-        }
-    }
-    let mut artifacts = Vec::new();
-    for path in workspace.files(&workspace.data_path("manifests"))? {
-        if !path.ends_with(".json") {
-            continue;
-        }
-        let manifest: ArtifactManifest = serde_json::from_str(&workspace.read(&path)?)?;
-        if manifest
-            .input_digests
-            .keys()
-            .any(|id| affected.contains(id))
-        {
-            artifacts.push(manifest.id);
-        }
-    }
-    Ok(
-        serde_json::json!({"records":affected,"artifacts":artifacts,"limitation":"依赖完整性取决于真实引用登记，语义遗漏需业务审阅"}),
-    )
-}
+pub use manifest::impact;
 
 /// 完成门禁经公开状态接口检查，任何失败或缺失都保留未完成。
 pub fn ensure_delivered(workspace: &Workspace, ids: &[String]) -> StudioResult<()> {
@@ -1080,22 +1071,5 @@ pub fn read_manifest(workspace: &Workspace, id: &str) -> StudioResult<ArtifactMa
     Ok(serde_json::from_str(&workspace.read(&path)?)?)
 }
 
-fn save_manifest(
-    workspace: &Workspace,
-    manifest: &ArtifactManifest,
-    operation_id: &str,
-    reason: &str,
-) -> StudioResult<()> {
-    workspace.commit(ChangeSet {
-        operation_id: operation_id.into(),
-        expected_revision: workspace.snapshot()?.revision,
-        reason: reason.into(),
-        changes: vec![FileChange {
-            path: workspace.data_path(&format!("manifests/{}.json", manifest.id)),
-            content: serde_json::to_string_pretty(manifest)?,
-            encoding: None,
-            deleted: false,
-        }],
-    })?;
-    Ok(())
-}
+use manifest::save_manifest;
+mod manifest;

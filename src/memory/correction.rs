@@ -36,7 +36,7 @@ fn commit_records(
     workspace.commit(change)
 }
 
-fn passing_evidence(workspace: &Workspace, reason: &str) -> bool {
+fn passing_evidence(workspace: &Workspace, reason: &str, record: &KnowledgeRecord) -> bool {
     let tokens: Vec<&str> = reason
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == ':' || c == '-' || c == '_'))
         .filter(|word| word.starts_with("artifact:") || word.starts_with("case:"))
@@ -51,24 +51,22 @@ fn passing_evidence(workspace: &Workspace, reason: &str) -> bool {
                 .ok()
                 .map(|_| target.to_owned())
         } else {
-            workspace
-                .files(&workspace.data_path("manifests"))
-                .ok()
-                .and_then(|paths| {
-                    paths.into_iter().find_map(|path| {
-                        let text = workspace.read(&path).ok()?;
-                        let manifest: crate::delivery::ArtifactManifest =
-                            serde_json::from_str(&text).ok()?;
-                        manifest
-                            .verification_cases
-                            .iter()
-                            .any(|case| case.id == target)
-                            .then_some(manifest.id)
-                    })
-                })
+            crate::workflow_report::case_owner(workspace, target, None)
         };
         if owner.as_deref().is_some_and(|owner| {
-            crate::delivery::status(workspace, owner).is_ok_and(|v| v["passed"] == true)
+            crate::delivery::read_manifest(workspace, owner).is_ok_and(|m| {
+                record
+                    .relations
+                    .iter()
+                    .filter(|r| {
+                        r.kind == RelationKind::References && !r.target.starts_with("retro-")
+                    })
+                    .all(|r| {
+                        r.target == owner
+                            || m.input_digests.contains_key(&r.target)
+                            || m.business_rules.iter().any(|rule| rule.id == r.target)
+                    })
+            }) && crate::delivery::status(workspace, owner).is_ok_and(|v| v["passed"] == true)
         }) {
             return true;
         }
@@ -216,7 +214,7 @@ pub fn retro_transition(
             "id": id, "state": "已撤销", "exists": true, "changed": false
         }));
     }
-    if action == "verify" && !passing_evidence(&workspace, reason) {
+    if action == "verify" && !passing_evidence(&workspace, reason, &hit.record) {
         return Err(StudioError::new(
             "CORRECTION_EVIDENCE_INVALID",
             id,
@@ -333,6 +331,11 @@ pub fn correction_states(workspace: &Workspace) -> BTreeMap<String, String> {
                 .relations
                 .iter()
                 .find(|relation| relation.kind == RelationKind::DerivedFrom)
+                .filter(|relation| {
+                    inventory.get(&relation.target).is_some_and(|correction| {
+                        passing_evidence(workspace, &hit.record.body, &correction.record)
+                    })
+                })
                 .map(|relation| relation.target.clone())
         })
         .collect();
@@ -362,7 +365,7 @@ pub fn linked_corrections(
     let inventory = records(workspace)?;
     Ok(inventory
         .into_values()
-        .filter(|hit| hit.id.starts_with("retro-"))
+        .filter(|hit| hit.id.starts_with("retro-") && hit.record.kind == RecordKind::Constraint)
         .filter(|hit| hit.record.status != RecordStatus::Superseded)
         .filter(|hit| {
             hit.record
@@ -376,19 +379,4 @@ pub fn linked_corrections(
                     .any(|source| seeds.iter().any(|seed| seed == source))
         })
         .collect())
-}
-
-/// 把按稳定关系命中的纠正补入本轮 context（关键词只做补充发现）。
-pub fn attach_linked_corrections(
-    workspace: &Workspace,
-    context: &mut ContextBundle,
-    hits: &mut Vec<String>,
-) -> StudioResult<()> {
-    for hit in linked_corrections(workspace, hits)? {
-        if !hits.contains(&hit.id) {
-            hits.push(hit.id.clone());
-            context.hits.push(hit);
-        }
-    }
-    Ok(())
 }

@@ -69,6 +69,35 @@ Hook 保存实际检查的 `checked_task_ids`，内部任务／产物读取携�
 
 ## 本次验收记录
 
+<a id="deepseek-harness-030-rc5"></a>
+
+### DeepSeek Harness 0.3.0-rc.5
+
+2026-12-27，PM Studio 5.0.0 在隔离项目中通过 Harness 自带的 `headless` 入口跑完一次真实模型会话。单次启动选择桌面已配置的 `magpie` 提供方与 `auto/deepseek-v4.1-flash` 模型。会话摘要前 12 位为 `534ea0fa38b8`。宿主只收到一次用户输入，以下时间均为北京时间。
+
+| 时间 | 宿主事件与项目诊断 |
+| --- | --- |
+| 21:55:17 | 第 1 轮收到用户输入，加载 10 个核心工具。启动 Hook 保存基线并补充上下文。 |
+| 21:55:24 | 第 1 步收到工具结果。项目诊断记录了 1 次成功的 `usage:mcp` 调用，工具为 `project_open`。 |
+| 21:55:26 | 第 2 步回复 `DSH_FIRST`。探针创建处于 `running` 的合成任务。首次 Stop 返回 `block_requested`，Harness 随即以 `pm-studio` 为消息来源进入第 3 步。 |
+| 21:55:29–30 | 模型自动回复 `DSH_CONTINUED`。探针把任务转为 `waiting_input`。第二次 Stop 返回 `allow`，宿主以 `completed` 结束第 1 轮。 |
+
+两次 Stop 与启动事件的 `session_hash` 一致，两次检查命中同一个合成任务。MCP 记录缺少会话摘要，按隔离目录、调用时间、唯一允许的工具和宿主工具结果交叉核对。探针只控制工具范围和任务状态，续跑由原生适配器调用 `agent.steer()` 触发。任务最终等待人工输入。独立复核时同时检查宿主消息来源、步骤和项目诊断。
+
+修复异步切换项目和轮次后的复验覆盖三个入口。每次仅提交 1 条用户输入，加载 10 个核心工具，实际调用 1 次 `project_open`。每组启动及两次 Stop 的会话摘要一致，首次拦截与放行命中同一测试任务。宿主第 3 步的消息来源均为 `pm-studio`，任务转为 `waiting_input` 后同一轮以 `completed` 结束。
+
+| 北京时间 | 入口与会话摘要前 12 位 | 验收方法 |
+| --- | --- | --- |
+| 22:29:09–20 | headless · `3e910b3175a8` | 使用相同的真实模型与项目配置复跑，第 2 步回复 `DSH_FIRST`，第 3 步回复 `DSH_CONTINUED`。 |
+| 22:43:39–41 | Electron · `e231023b78a8` | 在独立的 `DSH_HOME` 与 Electron 用户数据目录中以本地链接挂载组合包。实际桌面宿主启动该项目的 stdio 服务，测试插件通过 Agent API 发起单轮会话。 |
+| 22:46:27–28 | Web · `5b978e4740e9` | 用独立配置和项目 Web overlay 启动 Harness，实际通过管理器加载 MCP，测试插件调用相同的 Agent API。 |
+
+Electron 和 Web 使用本地固定响应的测试模型，MCP、任务 CLI、Hook 和宿主的下一步调度均实际运行。桌面测试另观察到宿主生成会话标题的独立请求，复验已单独处理。桌面组合包在 Electron 和 Web 的启停测试中均得到 0 → 10 → 0 → 10 个工具。隔离桌面欢迎页要求登录或添加 API Key，登录后的界面安装与桌面在线模型对话待验收。接入步骤见[安装与接入](../.agents/skills/pm-studio/references/install.md#deepseek-harness)。
+
+在本机可将 `.tmp/dsh-host/` 下的 `events.jsonl`、`electron-events.jsonl`、`web-events.jsonl` 与隔离项目的 `diagnostics` 按上表交叉核对。回归测试 `tests/deepseek_harness.mjs` 另覆盖子会话、远程目录、独立嵌套项目、切换会话或轮次、重试上限与等待放行。
+
+### 较早版本
+
 2026-12-12，2.3.4 的 72 项 Rust 测试、fmt、全目标 Clippy、Hook／安装器语法及 Skill 格式通过。新增回归验证真实 stdio MCP 的关联调用与只读查询、并发任务隔离、阶段声明不计入外部调用、逐项检查及过期／拒绝、显式 Hook 关联、旧日志兼容、截断／轮转和缺失任务诊断。安装探针实际读取诊断协议，仍不代替宿主加载。使用本机 Rust 1.96，最低 1.89、真实宿主续跑与独立外部 MCP 自动观测未验收；Demo／plan 未重装，RQG 因既有初始化错误无有效结论。证据在 `.tmp/run-probes/`，正式协议不依赖临时目录。
 
 新版诊断只读复核旧 Demo：`room-booking-demo` 为 `waiting_input / synthesis`、revision 4，任务范围内 34 条事件，7 次 CLI 成功、9 次错误及 1 次失败 Hook；没有损坏或未配对事件。旧日志无 run ID，不补写归属，也不据此推断独立外部工具未调用。项目配置、任务与现存 JSONL 的前后摘要一致，已安装程序仍为 2.3.2。

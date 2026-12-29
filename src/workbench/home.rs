@@ -65,7 +65,7 @@ pub(super) struct ProjectView {
 pub(super) fn read_projects(roots: &[PathBuf], warnings: &mut Vec<String>) -> Vec<ProjectView> {
     let mut projects = Vec::new();
     for root in roots {
-        match studio::project(root) {
+        match studio::home_project(root) {
             Ok(data) => projects.push(ProjectView {
                 key: project_key(root),
                 root: root.clone(),

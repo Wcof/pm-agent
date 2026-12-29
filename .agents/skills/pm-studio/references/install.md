@@ -1,22 +1,41 @@
 # 安装与接入
 
+安装或复检回执的 `capabilities` 区分浏览器文件发现、宿主外部评审配置和实际运行。按 `recovery` 处理缺项。项目自带命令不能授予信任。原生发现、会话调用与工作台分别核实。
+
 先核对已有程序、项目和宿主工具。安装与产品工作可在同一请求中推进，复用用户已有授权。
 
-## 完成首次安装
+## 独立 Agent 和 Bot
 
-`npx skills add` 只分发 Skill 文件，不执行 PM Studio 安装器。首次产品请求必须先执行随包脚本，手动安装也可直接运行：
+独立安装按项目、知识、任务、文档、原型和验收等通用能力核对 CLI 与 MCP 目录。两端目录须一致，工作台扩展无需存在。指定宿主的原有兼容性检查另行保留。
+
+只讨论需求、评估方案或起草会话内文案时，直接使用 Skill。需要读取或更新受管项目时，先复用已连接的 MCP 或已有 CLI。没有程序且用户授权初始化时，从 Skill 所在目录运行安装器。
 
 ```sh
-node "/absolute/skill/pm-studio/scripts/setup.mjs" --root "/absolute/product" --hosts all
+node scripts/setup.mjs --root /absolute/product --hosts standalone
+node scripts/setup.mjs --root /absolute/product --hosts standalone --check
 ```
+
+独立模式单独选择。它安装共享 Skill、项目内程序、显式检查脚本和项目资料，维护本地文件忽略项。它不修改 `AGENTS.md`、宿主设置、MCP 注册或原生 Hook。已有宿主配置仍保留。安装回执的 `hosts` 为空，`standalone` 给出可直接执行的程序、参数和 Skill 路径。探测成功不代表任何宿主已加载。
+
+让 Agent 读取项目的 `.agents/skills/pm-studio/SKILL.md`。Bot 进程用参数数组启动程序，通过标准输入传 JSON，核对退出码和项目编号。持续会话可用同一程序的 `--root /absolute/product serve` 启动 stdio MCP。接续时按项目和任务编号读取现状。未接原生 Hook 时按下文执行显式检查。
+
+## 配置指定宿主
+
+`npx skills add` 只分发 Skill 文件。需要接入指定宿主时显式选用对应适配，以下示例使用 Codex。
+
+```sh
+node "/absolute/skill/pm-studio/scripts/setup.mjs" --root "/absolute/product" --hosts codex
+```
+
+只使用本地命令行时，单独指定 `--hosts cli`。安装器会安装项目内程序、Skill 和显式检查脚本，不生成宿主配置。用 `--hosts cli --check` 复检。`all` 仍表示七种宿主。
 
 `--hosts` 支持 `codex`、`claude-code`、`codebuddy`、`workbuddy`、`zcode`、`deepseek-harness`、`atomcode`，可用逗号组合。`all` 生成七种宿主的项目配置。AtomCode 仅生成项目 MCP 与共享 Skill，任务完成前使用显式 CLI 检查；不配置未经验证的原生 Hook。WorkBuddy 桌面与 CodeBuddy CLI 使用不同目录，不能互作别名。未指定宿主时明确报错。
 
 安装器获取官方源码并使用 Cargo 构建项目内程序，也可用 `--source "/absolute/PMStudio"` 指定本地源码，或用 `--binary "/absolute/pm-studio"` 复制已验证程序。首次构建需要 Git 和 Rust 1.89+；已安装程序可直接复用。Node 使用安装 Skill 时的现有环境，无额外 npm 依赖。
 
-安装器要求候选程序至少为 4.2.0。升级时先核对 CLI 的 54 个工具和 MCP 默认列出的 11 个核心工具，通过 `pm_tool_search` 比对完整目录，再验证实际调用。探测通过后才替换项目内程序。安装器从程序提取画布资源，前置包提供操作手册、工作台协议、业务验收协议、浏览器执行器、设计研究与资产复用指南。
+安装器要求候选程序至少为 4.2.0。指定宿主时先核对 CLI 必需工具、名称唯一性和 MCP 默认列出的 10 个核心工具，通过 `pm_tool_search` 比对完整目录，再验证实际调用。探测通过后才替换项目内程序。安装器从程序提取画布资源，前置包提供操作手册、工作台协议、业务验收协议、浏览器执行器、设计研究与资产复用指南。
 
-安装探针检查 `design_snapshot`、`design_generation`、`workbench_home`、`workbench_plugins`、`workbench_protocol` 的工具登记，实际调用 `workbench_protocol`，并读取 `prototype-plan` 的 `canvas.md` 和 `design-reuse.md`，只有版本号相同但缺少这些参考的旧构建不能通过接入核验。[内置画布](canvas.md) 使用 Node.js 标准库。截图和演示文稿导出、浏览器执行器所需 Playwright／浏览器按实际环境复用，不由安装器自动全局安装。旧报告保留但不继承通过，按 [验证协议](verification.md) 重新验收。
+安装探针核对两端目录、项目、方法、运行诊断和原型参考。独立模式实测任务查询，不调用工作台服务。配置指定宿主时另查既有兼容接口。支持旧版核心工具列表，安装回执的 `verification.method_steps` 标记是否实际读到业务步骤。[内置画布](canvas.md) 使用 Node.js 标准库。浏览器执行器按实际环境复用 Playwright 和浏览器。旧报告保留，按[验证协议](verification.md)重新验收。
 
 安装过程会初始化未初始化的项目（默认 `project` 模式、目录名作为项目名、数据目录 `pm`；独立 Demo 指定 `--mode demo`），合并 MCP 和 Hook 配置，并通过实际 stdio 握手和上述探测验证程序。已有项目配置沿用。其他服务器、Hook 和权限设置保留；同名冲突、无效 JSON 或指向其他位置的符号链接明确拒绝。被修改配置的原文备份位于 `.pm-studio/runtime/backups/`。
 
@@ -30,7 +49,21 @@ node "/absolute/skill/pm-studio/scripts/setup.mjs" --root "/absolute/product" --
 
 该选项仅合并命名为 `pm-studio-<项目路径摘要>` 的服务，保留其他服务，原文备份仍在产品项目内。后续重装保留登记位置，但没有显式选项时不改写用户级注册；`--check` 会沿回执核对此位置。JSON 排版与字段顺序变化不影响该注册核验。服务绑定该项目，不可在其他产品会话中误用。桌面可能缓存列表；在 MCP 编辑器重新保存配置或重启宿主后审核新增服务。不要修改 `mcp-approvals.json` 来消除提示。
 
-DeepSeek Harness 的 overlay 需显式加载或经桌面 MCP 管理添加服务；项目文件本身不会自动注册。默认配置官方 Web／桌面 profile 的 `mcp-manager` 管理项，由它挂载 MCP client，因此服务能进入管理列表。自定义 profile 必须包含该管理器；已有服务应合并保留。确认当前宿主安装了 `@deepseek-ai/dsh-hooks-claude-code` 后才加 `--deepseek-hooks`，否则使用下述显式任务检查。已显式启用的桥接配置会在重装和检查中保留。上游有该插件不代表已安装桌面也包含它。
+<a id="deepseek-harness"></a>
+
+### DeepSeek Harness
+
+在项目根目录运行 `node .agents/skills/pm-studio/scripts/setup.mjs --root . --hosts deepseek-harness`。新项目默认使用随包的原生 Hook。按实际入口选一种方式加载。
+
+- **桌面版**　从安装回执复制 `desktop_bundle` 的绝对路径，在 Harness 的「插件」里选择「安装第三方插件」，输入该本地目录并启用组合包（项目下的 `.pm-studio/runtime/deepseek-desktop`）。核对包名、项目目录和程序路径后再信任。组合包会向 MCP 管理器注册项目服务。已有手动登记的同名服务时，先核对归属并消除重复登记。项目迁移或升级后重新运行安装器，刷新插件并在对应目录新建会话。
+- **Web**　在项目根目录运行 `dsh web --patch .pm-studio/deepseek.cordis.yml`。该配置通过 `mcp-manager` 加载服务。
+- **命令行**　在项目根目录运行 `dsh headless --patch .pm-studio/deepseek.headless.cordis.yml --json "请调用本项目的 project_open 读取项目状态"`。该配置直接挂载 MCP 客户端。模型由宿主选择。遇到 `MISSING_CREDENTIAL` 时核对当前 profile 的提供方、模型和登录方式，桌面与命令行可能使用不同的默认模型。
+
+在新会话中确认工具名包含回执里的 `server_name`，核对 `project_open` 返回的项目。原生适配器在主会话收到用户输入时建立任务基线，停止时将未完成反馈送入同一轮的下一步。它按当前本机工作目录限制项目工具和 Hook，跳过其他项目、嵌套的独立 PM 项目及远程工作目录。同一项目内切换子目录仍会检查本轮任务。切换项目、会话或轮次后，过期的检查结果会被丢弃。仅在 MCP 管理中手动添加服务时，完成前执行下方显式检查。
+
+已安装官方 `@deepseek-ai/dsh-hooks-claude-code` 的 Web 或命令行环境可用 `--deepseek-hooks` 选择兼容桥接。重装和 `--check` 沿用回执中的选择。切回原生适配时，重跑安装命令并加 `--deepseek-native`，随后重新加载配置。桌面组合包始终使用原生适配。每个项目在同一宿主中只加载一份 Hook。
+
+### 诊断与任务检查
 
 诊断命令只核验，不补写缺失配置；还调用可用的 `codex mcp get`、`claude mcp get`，报告原生发现状态。其他宿主需界面核验，不能从配置推断已授权：
 
@@ -50,7 +83,7 @@ node "/absolute/product/.pm-studio/runtime/hook.mjs" --root "/absolute/product" 
 
 退出码 0 且 `passed: true` 才表示任务已完成并且当前证据通过。没有真实业务任务时，不创建假任务来证明安装成功。
 
-## 两种入口与重装验收
+## 配置宿主后的两种入口与重装验收
 
 自然语言入口：在产品目录打开新会话，直接说“帮我做一个需求：……”。宿主必须发现 `pm-studio` Skill，且允许模型调用；安装器向已有 `AGENTS.md` 追加路由，不覆盖原规则。Skill 的描述包含中文触发语，Codex 元数据允许隐式调用。模型选择本身仍需真实会话验证，不能靠匹配文案就宣布成功。
 
@@ -97,7 +130,7 @@ cargo install --path "/absolute/product/.pm-studio/runtime/source" --locked --ro
 "/absolute/path/to/pm-studio" --root "/absolute/product" call project_open --input '{}'
 ```
 
-仅在确认这是首次初始化后，根据用户目标准备 JSON 输入。
+若用户要继续旧项目而原路径失联，先核实原目录或已保存的副本。同名空项目不能恢复原有数据。确定首次初始化后，根据用户目标准备 JSON 输入。已有原型和进度记录按[存量接管](reverse.md)核对实际位置，初始化不会自动收编文件或提取历史对话。
 
 ```json
 {
@@ -118,7 +151,7 @@ cargo install --path "/absolute/product/.pm-studio/runtime/source" --locked --ro
 "/absolute/path/to/pm-studio" --root "/absolute/product" call project_open --input "@/absolute/product/.tmp/pm-studio/init.json"
 ```
 
-MCP 直接将同一 JSON 对象作为 `project_open` 的参数。`mode` 为 `demo` 或 `project`，`data_root` 是项目内相对目录。个人库填写用户已授权的绝对路径。配置保存于 `.pm-studio/project.json`。
+MCP 直接将同一 JSON 对象作为 `project_open` 的参数。`mode` 为 `demo` 或 `project`，`data_root` 是项目内相对目录。`personal_roots` 留空或省略，配置保存于 `.pm-studio/project.json`。个人资料的目录与权限只由用户在项目外的本机环境管理，详见[个人参考与换机](ingest.md#local-memory)。
 
 初始化后读取 `task_list`，通过 `context_search` 检索内部知识，再调用 `method_search` 和 `method_read`。使用安装后的 [任务协议](workflow.md) 推进工作。
 
@@ -138,6 +171,6 @@ CLI 可直接完成全部业务调用。宿主支持 stdio MCP 且需要接入�
 
 ## 跨会话接续
 
-在用户选择的项目说明或已有运行记录中保存程序位置和产品根路径，供后续会话发现。读取 `.pm-studio/project.json` 和 `task_list` 后对未完成任务调用 `task_resume`，重新核对来源摘要。已完成任务的新需求通过 `TaskContract.parent_id` 建立后续任务。
+在用户选择的项目说明或已有运行记录中保存程序位置和产品根路径，供后续会话发现。通过 `project_open` 和 `task_list` 了解项目后对未完成任务调用 `task_resume`，重新核对来源摘要。已完成任务的新需求通过 `TaskContract.parent_id` 建立后续任务。
 
 旧 PMSkill 材料通过 `import_discover` 与 `import_prepare` 预览导入。具体写入、产物和验证规则见 [任务协议](workflow.md)。

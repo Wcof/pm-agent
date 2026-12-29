@@ -342,6 +342,44 @@ fn agent_tasks_stay_separate_from_human_todos() {
 }
 
 #[test]
+fn workbench_refresh_keeps_task_history_document_counts_and_read_errors() {
+    let bench = Bench::new();
+    let id = bench.waiting_task();
+    let root = bench.project.path();
+    let artifacts = root.join("pm/artifacts");
+    for file in [
+        "note.MD",
+        "plain.txt",
+        "page/home.html",
+        "page/extra.htm",
+        "other/home.html",
+        ".evidence/proof.md",
+    ] {
+        let path = artifacts.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "# 正文不应出现在首页").unwrap();
+    }
+    let refresh = || home(&bench, vec![root.to_string_lossy().into_owned()]);
+    let page = refresh();
+    let project = &page["projects"][0];
+    assert_eq!(project["docs"], 2);
+    assert_eq!(project["prototypes"], 2);
+    assert_eq!(project["waiting_input"], 1);
+    assert_eq!(page["tasks"][0]["id"], id);
+    assert_eq!(page["tasks"][0]["next_action"], "等待用户确认退货期限");
+    assert!(!page.to_string().contains("正文不应出现在首页"));
+    fs::write(artifacts.join("plain.txt"), [0xff]).unwrap();
+    let invalid = refresh();
+    assert_eq!(invalid["counts"]["projects"], 0);
+    assert!(
+        invalid["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("INVALID_ENCODING")
+    );
+}
+
+#[test]
 fn declarative_plugin_installs_contributes_and_can_be_disabled() {
     let bench = Bench::new();
     let source = tempfile::tempdir().unwrap();

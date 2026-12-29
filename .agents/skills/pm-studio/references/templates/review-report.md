@@ -1,6 +1,7 @@
 ---
 doc_type: review-report
 template: review-report
+task_id: <本次任务 ID>
 run_id: <本轮 run id>
 round: 1
 reviewer: <评审者身份声明>

@@ -2,6 +2,10 @@
 
 用户于 2026-12-03 确认 D2 并授权开发、项目改名和 GitHub 仓库改名。2.0 开发基线为 `4e87e95cf15355561a84b108ea9ebae860437ee7`。开发采用 Repository Quality Guard 0.22.6 的 normal 模式，默认 Profile。
 
+## 2026-12-29 独立会话
+
+`src/api/summary.rs` 从现行材料中生成项目查询结果，复用工作流的来源摘要。显式收尾用任务编号接续，批量读取检查分页修订和损坏记录。`src/api/review.rs` 只接受对象和范围，`src/mcp.rs` 在启用受信表单时单独请求用户选择。等待前释放读锁，回复后分别由原有决定与签收事务检查修订。参见[会话人工确认](../INSTALL.md#会话人工确认)。
+
 ## 5.0（过渡包版本 4.9.0）架构与写入职责
 
 [架构图](pm-studio-architecture.html#architecture) 展示宿主与工作台共用项目的过程。[领域术语](../CONTEXT.md) 区分 A 面的读取范围与 B 面的展示层级。工作台通过 `src/workbench/` 的插件声明和 `src/studio/slots.mjs` 渲染项目入口。`src/studio/projects.mjs` 经 `src/studio/core_client.mjs` 将界面请求交给常驻 `src/studio_worker.rs`。
@@ -32,6 +36,8 @@
 正式交付时，先核对当前文件和本次检查结果，再确认签收所对应的版本。实现见 [交付状态](../src/delivery.rs)、[人工签收](../src/delivery/signoff.rs) 和 [验收页](../src/studio/verify_view.mjs)。
 
 ## 范围与目录
+
+`src/workflow/read.rs` 维护独立 Agent 的任务发现和接续投影。CLI 与 MCP 共用相同筛选、分页、来源失效和交付核验。摘要不保存第二份状态，历史和来源按需补读。接口及验证见[会话接续](pm-agent-session-continuity.md)。
 
 `src/` 保存八个领域模块（新增 3.0 `workbench`）及 CLI／MCP 接入，`methods/` 保存按需读取的方法和来源登记，`.agents/skills/pm-studio/` 保存独立可安装的前置入口及完整任务协议，`adapters/` 保存宿主配置示例、DSH 工作台适配与协议指针，`tests/` 保存真实入口行为测试，`docs/` 保存协议与使用资料。`.tmp/pm-studio-development/` 保存开发证据，`.tmp/pm-studio-bootstrap/` 保存通用入口的安装与验证证据。
 
@@ -72,7 +78,7 @@
 
 `src/api.rs` 新增 11 个 `workbench_*` 工具，原有 28 个工具与项目格式保留；`src/main.rs` 增加 `workbench-data` 与 `workbench-action` 命令，供工作台前端调用且不写项目运行日志。`src/studio/workbench.mjs` 与 `workbenchView` 渲染默认首页：消息通知、我的待办、Agent 任务、统计指标、项目、插件管理；项目列表下沉为「项目」导航，原有项目内任务/原型/文档页面不变。`src/studio/index.html` 离线静态首页标题改为「工作台」。
 
-插件协议参考位于 `.agents/skills/pm-studio/references/workbench.md`，示例位于 `examples/workbench-plugins/`。`adapters/dsh-workbench/` 提供 DSH Host + Client bundle（6 个 `pm_studio_*` 工具与 `/pm-studio-workbench` 同源路由、主面板与侧栏入口），`adapters/dsh-workbench-mcp/` 提供配置型 MCP bundle。DSH Host 工具 schema 通过安装版 `assertSupportedJsonSchema` 校验，路由与工具用 mock Cordis 验证，Client 用 mock ModuleLoader 验证槽位注册；DSH 桌面真实安装与渲染仍需单独验收。
+插件协议参考位于 `.agents/skills/pm-studio/references/workbench.md`，示例位于 `examples/workbench-plugins/`。拆分后，DSH 工作台面板由 Persons Studio 维护。本仓的项目级 MCP 和原生 Hook 由[随包安装器](../.agents/skills/pm-studio/references/install.md#deepseek-harness)接入。
 
 ## 施工与验收
 
@@ -134,7 +140,7 @@ Rust 验证矛盾、陈旧与缺失证据拒绝；Node 回归使用真实浏览�
 
 `.agents/skills/pm-studio/scripts/` 随 Skill 分发可执行安装器和宿主 Hook。安装器负责项目内运行程序、保留已有配置的 MCP／Hook 合并、真实 stdio 探测与安装回执；Hook 复用 CLI 的任务及产物检查，业务判定仍由 Rust 核心提供。`tests/setup.rs` 从真实命令入口验证安装和失败路径。
 
-本轮范围为 Codex、Claude Code、CodeBuddy CLI、WorkBuddy 桌面、ZCode、DeepSeek Harness 与 AtomCode 七种宿主。WorkBuddy 与 CodeBuddy 的配置路径分开：桌面读取用户级 `mcp.json` 和项目 `.workbuddy/`，显式 `--workbuddy-config` 才合并用户级注册。DeepSeek overlay 写入官方 `mcp-manager` 的服务集合，默认不依赖已安装桌面缺少的 Hook 桥接插件。安装文件、程序可调用、宿主已加载分别记录，不将生成配置等同于宿主验收。AtomCode 保留安装适配与本地会话发现，不列入验收范围。
+本轮范围为 Codex、Claude Code、CodeBuddy CLI、WorkBuddy 桌面、ZCode、DeepSeek Harness 与 AtomCode 七种宿主。WorkBuddy 与 CodeBuddy 的配置路径分开：桌面读取用户级 `mcp.json` 和项目 `.workbuddy/`，显式 `--workbuddy-config` 才合并用户级注册。DeepSeek Harness 的 Web 与桌面组合包通过 `mcp-manager` 注册服务，headless 直连 MCP 客户端。默认加载随包原生 Hook，宿主验证见[运行观测记录](pm-studio-runtime-observation.md#deepseek-harness-030-rc5)。安装文件、程序可调用、宿主已加载分别记录，不将生成配置等同于宿主验收。AtomCode 保留安装适配与本地会话发现，不列入验收范围。
 
 验收包括空目录安装、源码重装、路径空格、保留其他服务器和 Hook、冲突与无效配置拒绝、符号链接拒绝、MCP 握手和方法调用、当前回合的未完成任务与失效证据检查、无关任务不阻塞，以及业务失败和检查异常的重试上限。另覆盖用户注册的 JSON 排版变化、登记位置保留、独立 Skill 副本更新、用户命令冲突和 DeepSeek 可选桥接配置保留。自然语言路由、`/PM Studio` 与各宿主原生命令限制写入随包协议和启动指南。
 
@@ -142,7 +148,7 @@ Rust 验证矛盾、陈旧与缺失证据拒绝；Node 回归使用真实浏览�
 
 并行回归稳定复现文件锁句柄被子进程继承后，仅关闭父句柄仍暂时占锁。新增 `WorkspaceLock` 在释放时显式解锁，覆盖初始化／打开失败路径；同一 open file description 的克隆句柄测试先失败后通过，未增加重试或弱化互斥检查。源码重装另修复 Cargo 对已存在程序的拒绝，显式源码安装更新项目内程序。
 
-WorkBuddy 5.11.3 已实测在 MCP 管理中显示 `pm-studio-4842f6ea` 和首次连接的“信任”按钮，未代替用户点击。桌面存在列表缓存，配置编辑器保存后已刷新。Claude Code 原生命令显示等待批准；Codex 原生命令尚未发现未信任项目的服务。DeepSeek Harness 0.2.2-rc.5 默认 profile 已保留原配置并加入 MCP 管理器注册，但缺少官方 Hook 桥接插件，使用显式 CLI 完成检查。用户要求先完成自动化，ZCode、DeepSeek 界面及全部真实模型触发与 Hook 事件仍未验收；Carnis 产品身份待确认。源码修复尚未提交或推送，远端 Skill 不包含本轮新增脚本。
+当时的宿主验收记录如下。WorkBuddy 5.11.3 已实测在 MCP 管理中显示 `pm-studio-4842f6ea` 和首次连接的“信任”按钮，未代替用户点击。桌面存在列表缓存，配置编辑器保存后已刷新。Claude Code 原生命令显示等待批准；Codex 原生命令尚未发现未信任项目的服务。DeepSeek Harness 0.2.2-rc.5 默认 profile 已保留原配置并加入 MCP 管理器注册，但缺少官方 Hook 桥接插件，使用显式 CLI 完成检查。后续进度见[当前状态](../ROADMAP.md)。
 
 | 阶段 | 目标与改动范围 | 验证与交付 | 状态 |
 | --- | --- | --- | --- |

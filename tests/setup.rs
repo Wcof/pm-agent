@@ -128,9 +128,22 @@ fn v41_in_place_upgrade_preserves_business_data_and_reclaims_dead_setup_lock() {
         report["version"],
         format!("pm-studio {}", env!("CARGO_PKG_VERSION"))
     );
-    assert_eq!(report["verification"]["tool_count"], 41);
+    assert_eq!(report["verification"]["tool_count"], 42);
     assert_eq!(report["verification"]["mcp_core_tool_count"], 10);
     assert_eq!(report["verification"]["cli"], "passed");
+    for file in [
+        "review.md",
+        "templates/review-report.md",
+        "templates/run-report.md",
+    ] {
+        assert!(
+            dir.path()
+                .join(".agents/skills/pm-studio/references")
+                .join(file)
+                .is_file()
+        );
+    }
+    assert_eq!(report["capabilities"]["reviewer"]["ready"], false);
     assert_eq!(report["verification"]["mcp"], "passed");
     assert_eq!(
         report["provenance"]["binary_sha256"],
@@ -304,6 +317,60 @@ fn setup_installs_runtime_mcp_hooks_and_preserves_other_settings() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(fs::read(settings_path).unwrap(), before);
+}
+
+#[test]
+fn cli_setup_is_standalone_and_rejects_mixed_hosts_before_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let script = ".agents/skills/pm-studio/scripts/setup.mjs";
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(script);
+    let run = |installer: &Path, hosts: &str, args: &[&str]| {
+        Command::new("node")
+            .arg(installer)
+            .arg("--root")
+            .arg(root)
+            .args(["--hosts", hosts])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let binary = ["--binary", env!("CARGO_BIN_EXE_pm-studio")];
+    let mixed = run(&source, "cli,codex", &binary);
+    assert!(!mixed.status.success());
+    assert!(String::from_utf8_lossy(&mixed.stderr).contains("cli 为独立安装方式"));
+    assert_eq!(root.read_dir().unwrap().count(), 0);
+    let installed = root.join(script);
+    for result in [
+        run(&source, "cli", &binary),
+        run(&installed, "cli", &[]),
+        run(&installed, "cli", &["--check"]),
+    ] {
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(report["hosts"][0]["registration"], "standalone_cli");
+        assert_eq!(report["hosts"][0]["hook"], "explicit_cli_required");
+        assert_eq!(report["verification"]["mcp"], "passed");
+        assert_eq!(report["activation_ready"], false);
+    }
+    for name in [
+        ".codex",
+        ".claude",
+        ".mcp.json",
+        ".codebuddy",
+        ".workbuddy",
+        ".zcode",
+        ".pm-studio/deepseek.cordis.yml",
+    ] {
+        assert!(
+            !root.join(name).exists(),
+            "unexpected host configuration: {name}"
+        );
+    }
 }
 
 #[test]
@@ -764,7 +831,7 @@ fn desktop_registration_is_explicit_preserves_services_and_never_grants_trust() 
 }
 
 #[test]
-fn deepseek_default_does_not_require_an_uninstalled_hook_plugin() {
+fn deepseek_bundles_native_hooks_and_selects_mcp_by_profile() {
     let dir = tempfile::tempdir().unwrap();
     let output = setup(dir.path());
     assert!(output.status.success());
@@ -776,18 +843,43 @@ fn deepseek_default_does_not_require_an_uninstalled_hook_plugin() {
         .find(|host| host["host"] == "deepseek-harness")
         .unwrap();
     assert_eq!(host["registration"], "overlay_load_required");
-    assert_eq!(host["hook"], "explicit_cli_required");
+    assert_eq!(host["hook"], "configured_not_observed");
+    assert_eq!(host["hook_adapter"], "native");
+    assert_eq!(host["session"], "not_verified");
     let overlay: Value = serde_json::from_slice(
         &fs::read(dir.path().join(".pm-studio/deepseek.cordis.yml")).unwrap(),
     )
     .unwrap();
-    assert_eq!(overlay.as_array().unwrap().len(), 1);
+    assert_eq!(overlay.as_array().unwrap().len(), 2);
     assert_eq!(overlay[0]["id"], "mcp-manager");
     let servers = overlay[0]["config"]["servers"].as_object().unwrap();
     assert_eq!(servers.len(), 1);
     let server = &servers[host["server_name"].as_str().unwrap()];
     assert_eq!(server["transport"], "stdio");
     assert_eq!(server["args"][2], "serve");
+    assert_eq!(server["env"]["PM_STUDIO_HOST"], "deepseek-harness");
+    let headless: Value = serde_json::from_slice(
+        &fs::read(dir.path().join(".pm-studio/deepseek.headless.cordis.yml")).unwrap(),
+    )
+    .unwrap();
+    let client = &headless[0]["insert"][0];
+    assert_eq!(client["name"], "@deepseek-ai/dsh-mcp-client");
+    assert_eq!(client["config"]["serverName"], host["server_name"]);
+    assert_eq!(client["config"]["command"], server["command"]);
+    assert_eq!(headless[1], overlay[1]);
+    let test = Command::new("node")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/deepseek_harness.mjs"
+        ))
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        test.status.success(),
+        "{}",
+        String::from_utf8_lossy(&test.stderr)
+    );
 }
 
 #[test]
@@ -821,6 +913,32 @@ fn deepseek_explicit_hook_bridge_survives_reinstall_and_check() {
     );
     assert!(setup(dir.path()).status.success());
     assert_eq!(fs::read(&overlay).unwrap(), expected);
+    assert!(invoke("--check").status.success());
+
+    let switched = invoke("--deepseek-native");
+    assert!(
+        switched.status.success(),
+        "{}",
+        String::from_utf8_lossy(&switched.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&switched.stdout).unwrap();
+    assert_eq!(receipt["deepseek_hooks"], false);
+    let native = fs::read(&overlay).unwrap();
+    let web: Value = serde_json::from_slice(&native).unwrap();
+    let headless: Value = serde_json::from_slice(
+        &fs::read(dir.path().join(".pm-studio/deepseek.headless.cordis.yml")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(web[1], headless[1]);
+    assert_eq!(web[1]["insert"].as_array().unwrap().len(), 1);
+    assert!(
+        web[1]["insert"][0]["name"]
+            .as_str()
+            .unwrap()
+            .ends_with("/deepseek-desktop/index.mjs")
+    );
+    assert!(setup(dir.path()).status.success());
+    assert_eq!(fs::read(&overlay).unwrap(), native);
     assert!(invoke("--check").status.success());
 }
 
@@ -1874,27 +1992,56 @@ fn v50_wp04_fast_hook_allows_waiting_input_after_new_task_this_round() {
 fn v52_08_launcher_isolated_record_mutex_and_trust() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
+    let trusted = tempfile::tempdir().unwrap();
+    let review_copy = tempfile::tempdir().unwrap();
+    let receipts = tempfile::tempdir().unwrap();
     let script = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/.agents/skills/pm-studio/scripts/launch.mjs"
     );
-    let run = |name: &str| {
+    let node = String::from_utf8(
         Command::new("node")
-            .arg(script)
-            .args([
-                "--root",
-                root.to_str().unwrap(),
-                "--name",
-                name,
-                "--template",
-                "continue",
-                "--task-id",
-                "task-8",
-                "--run-id",
-                "run-8",
-            ])
+            .args(["-p", "process.execPath"])
             .output()
             .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+    let run = |name: &str| {
+        let mut command = Command::new("node");
+        command.arg(script).args([
+            "--root",
+            root.to_str().unwrap(),
+            "--trusted-config",
+            trusted.path().join("launchers.json").to_str().unwrap(),
+            "--name",
+            name,
+            "--template",
+            if name.starts_with("reviewer") {
+                "review"
+            } else {
+                "continue"
+            },
+            "--task-id",
+            "task-8",
+            "--run-id",
+            "run-8",
+        ]);
+        if name.starts_with("reviewer") {
+            command.args([
+                "--review-root",
+                review_copy.path().to_str().unwrap(),
+                "--receipts",
+                receipts.path().to_str().unwrap(),
+                "--binary",
+                env!("CARGO_BIN_EXE_pm-studio"),
+                "--round",
+                "1",
+            ]);
+        }
+        command.output().unwrap()
     };
     // 未配置 → 未配置（不是通用失败）
     let out = run("none");
@@ -1904,19 +2051,21 @@ fn v52_08_launcher_isolated_record_mutex_and_trust() {
     let launchers = serde_json::json!({
         "schema_version": 1,
         "launchers": {
-            "ok": {"argv": ["node", "-e", "process.exit(0)"], "role": "author", "declared_model": "m", "limits": {"max_minutes": 1}, "trusted": true},
-            "fail": {"argv": ["node", "-e", "process.exit(2)"], "role": "author", "declared_model": "m", "limits": {"max_minutes": 1}, "trusted": true},
-            "slow": {"argv": ["node", "-e", "setTimeout(() => {}, 5000)"], "role": "reviewer", "declared_model": "m", "limits": {"max_minutes": 0.001}, "trusted": true},
+            "ok": {"argv": [node.clone(), "-e", "process.exit(0)"], "role": "author", "declared_model": "m", "limits": {"max_minutes": 1}, "trusted": true},
+            "fail": {"argv": [node.clone(), "-e", "process.exit(2)"], "role": "author", "declared_model": "m", "limits": {"max_minutes": 1}, "trusted": true},
+            "slow": {"argv": [node.clone(), "-e", "setTimeout(() => {}, 5000)"], "role": "author", "declared_model": "m", "limits": {"max_minutes": 0.001}, "trusted": true},
             "shell": {"argv": ["node -e process.exit(0);"], "role": "author", "declared_model": "m", "limits": {"max_minutes": 1}, "trusted": true},
-            "reviewer": {"argv": ["node", "-e", "process.exit(0)"], "role": "reviewer", "declared_model": "m", "limits": {"max_minutes": 1}, "trusted": true},
-            "reviewer-write": {"argv": ["node", "-e", "require('fs').writeFileSync('pm/business.txt','hack')"], "role": "reviewer", "declared_model": "m", "limits": {"max_minutes": 1}, "trusted": true},
-            "untrusted": {"argv": ["node", "-e", "process.exit(0)"], "role": "author", "declared_model": "m", "limits": {"max_minutes": 1}}
+            "reviewer": {"argv": [node.clone(), "-e", "process.exit(0)"], "role": "reviewer", "declared_model": "m", "limits": {"max_minutes": 1}, "trusted": true},
+            "reviewer-write": {"argv": [node.clone(), "-e", "require('fs').writeFileSync('pm/business.txt','hack')"], "role": "reviewer", "declared_model": "m", "limits": {"max_minutes": 1}, "trusted": true},
+            "untrusted": {"argv": [node, "-e", "process.exit(0)"], "role": "author", "declared_model": "m", "limits": {"max_minutes": 1}}
         }
     });
     fs::create_dir_all(root.join(".pm-studio")).unwrap();
+    fs::write(trusted.path().join("launchers.json"), launchers.to_string()).unwrap();
+    fs::create_dir_all(review_copy.path().join(".pm-studio/runs")).unwrap();
     fs::write(
-        root.join(".pm-studio/launchers.json"),
-        launchers.to_string(),
+        review_copy.path().join(".pm-studio/runs/task-8.json"),
+        r#"{"id":"task-8","contract":{"run_id":"run-8","goal":"评审夹具","acceptance":[],"context_refs":[]}}"#,
     )
     .unwrap();
 
@@ -1975,6 +2124,8 @@ fn v52_08_launcher_isolated_record_mutex_and_trust() {
         .args([
             "--root",
             root.to_str().unwrap(),
+            "--trusted-config",
+            trusted.path().join("launchers.json").to_str().unwrap(),
             "--name",
             "shell",
             "--template",
@@ -1991,6 +2142,13 @@ fn v52_08_launcher_isolated_record_mutex_and_trust() {
     // 非零退出 → failed
     let out = run("fail");
     assert!(!out.status.success());
+    fs::create_dir_all(root.join(".pm-studio/runs")).unwrap();
+    fs::copy(
+        review_copy.path().join(".pm-studio/runs/task-8.json"),
+        root.join(".pm-studio/runs/task-8.json"),
+    )
+    .unwrap();
+    fs::create_dir_all(review_copy.path().join("pm")).unwrap();
     // 超时 → timeout
     let out = run("slow");
     assert!(!out.status.success());
@@ -2025,18 +2183,176 @@ fn v52_08_launcher_isolated_record_mutex_and_trust() {
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
+    // 无隔离提供方时，必须在启动 reviewer 前拒绝执行。
+    if !cfg!(target_os = "macos") {
+        let denied = run("reviewer-write");
+        assert!(!denied.status.success());
+        let payload: Value = serde_json::from_slice(&denied.stdout).unwrap();
+        assert_eq!(payload["code"], "REVIEW_ISOLATION_UNAVAILABLE");
+        assert!(!review_copy.path().join("pm/business.txt").exists());
+        return;
+    }
     // reviewer 只读边界：进程退出 0 但写业务 → scope_violation 作废
     fs::create_dir_all(root.join("pm")).unwrap();
     let out = run("reviewer-write");
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("scope_violation"));
-    // reviewer 退出 0 但无评审报告 → 进程成功≠业务交付成功
+    // reviewer 退出 0 但无评审报告 → 不得算成功
     let out = run("reviewer");
+    assert!(!out.status.success());
+    let payload: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(payload["delivery_status"], "review_report_missing");
+}
+
+#[cfg(unix)]
+#[test]
+fn remediation_r3_reviewer_writes_only_outbox_and_launcher_commits_designated_round() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let trusted = tempfile::tempdir().unwrap();
+    let review_copy = tempfile::tempdir().unwrap();
+    let receipts = tempfile::tempdir().unwrap();
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/.agents/skills/pm-studio/scripts/launch.mjs"
+    );
+    api::execute(root, "project_open", json!({"initialize":{"schema_version":1,"id":"r3","name":"R3","mode":"project","data_root":"pm","personal_roots":[]}})).unwrap();
+    fs::create_dir_all(root.join(".pm-studio/runs")).unwrap();
+    fs::write(
+        root.join(".pm-studio/runs/task-9.json"),
+        r#"{"id":"task-9","contract":{"run_id":"run-9","goal":"评审","acceptance":[],"context_refs":[]}}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(review_copy.path().join(".pm-studio")).unwrap();
+    fs::create_dir_all(review_copy.path().join("pm")).unwrap();
+    fs::copy(
+        root.join(".pm-studio/project.json"),
+        review_copy.path().join(".pm-studio/project.json"),
+    )
+    .unwrap();
+    fs::create_dir_all(review_copy.path().join(".pm-studio/runs")).unwrap();
+    fs::write(
+        review_copy.path().join(".pm-studio/runs/task-9.json"),
+        r#"{"id":"task-9","contract":{"run_id":"run-9","goal":"评审","acceptance":[],"context_refs":[]}}"#,
+    )
+    .unwrap();
+    let node = String::from_utf8(
+        Command::new("node")
+            .args(["-p", "process.execPath"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+    let writer = trusted.path().join("reviewer.mjs");
+    fs::write(&writer, r#"import fs from 'node:fs'; const prompt=process.argv.at(-1); const get=(name)=>new RegExp(`${name}=([^。 ]+)`).exec(prompt)[1]; const revision=get('reviewed_revision'); const launch=get('launch_id'); fs.writeFileSync(process.env.PM_STUDIO_REVIEW_OUTBOX, `---\ndoc_type: review-report\ntemplate: review-report\ntask_id: task-9\nrun_id: run-9\nround: 1\nreviewer: fixture\nreviewed_revision: ${revision}\nbefore_revision: ${revision}\nafter_revision: ${revision}\nisolation_evidence: launch:${launch}\n---\n# 独立评审报告\n\n## 评审范围与版本\n- x\n\n## 关键预期与反例\n- x\n\n## 问题\n- 无发现\n\n## 已审范围、限制与结果\n- x\n`);"#).unwrap();
+    let intruder = r#"require('fs').writeFileSync('pm/business.txt','hack')"#;
+    let launchers = serde_json::json!({
+        "schema_version": 1,
+        "launchers": {
+            "outbox": {"argv": [node.clone(), writer, "{prompt}"], "role": "reviewer", "declared_model": "m", "limits": {"max_minutes": 1}, "trusted": true},
+            "intruder": {"argv": [node.clone(), "-e", intruder, "{prompt}"], "role": "reviewer", "declared_model": "m", "limits": {"max_minutes": 1}, "trusted": true}
+        }
+    });
+    fs::write(trusted.path().join("launchers.json"), launchers.to_string()).unwrap();
+    let run = |name: &str| {
+        Command::new("node")
+            .arg(script)
+            .args([
+                "--root",
+                root.to_str().unwrap(),
+                "--review-root",
+                review_copy.path().to_str().unwrap(),
+                "--trusted-config",
+                trusted.path().join("launchers.json").to_str().unwrap(),
+                "--receipts",
+                receipts.path().to_str().unwrap(),
+                "--binary",
+                env!("CARGO_BIN_EXE_pm-studio"),
+                "--name",
+                name,
+                "--template",
+                "review",
+                "--task-id",
+                "task-9",
+                "--run-id",
+                "run-9",
+                "--round",
+                "1",
+            ])
+            .output()
+            .unwrap()
+    };
+
+    let out = run("outbox");
+    if !cfg!(target_os = "macos") {
+        assert!(!out.status.success());
+        let payload: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(payload["code"], "REVIEW_ISOLATION_UNAVAILABLE");
+        assert!(!root.join("pm/artifacts/reviews/run-9-r1.md").exists());
+        return;
+    }
     assert!(
         out.status.success(),
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
+    let payload: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(payload["delivery_status"], "review_recorded");
+    assert_eq!(payload["scope_violation"], false);
+    let review = fs::read_to_string(root.join("pm/artifacts/reviews/run-9-r1.md")).unwrap();
+    assert!(review.contains("template: review-report"));
+    let launch_files = fs::read_dir(root.join(".pm-studio/launches")).unwrap();
+    let mut reviewer_record = None;
+    for item in launch_files {
+        let path = item.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "json") {
+            let value: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            if value["launch_id"] == payload["launch_id"] {
+                reviewer_record = Some(value);
+            }
+        }
+    }
+    let record = reviewer_record.unwrap();
+    assert_eq!(record["role"], "reviewer");
+    assert_eq!(record["report_committed"], true);
+    assert_eq!(record["delivery_status"], "review_recorded");
+    assert!(
+        record["changed_paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|path| path == "pm/artifacts/reviews/run-9-r1.md")
+    );
+    assert!(
+        record["outbox_report"]
+            .as_str()
+            .unwrap()
+            .contains("review-staging")
+    );
+    assert!(record["receipt_digest"].as_str().is_some());
+    assert!(
+        receipts
+            .path()
+            .join(format!("{}.json", payload["launch_id"].as_str().unwrap()))
+            .is_file()
+    );
+
+    // 评审进程试图直接写业务文件：沙箱拒绝，原稿不出现该文件。
+    let out = run("intruder");
+    assert!(!out.status.success());
+    assert!(!root.join("pm/business.txt").exists());
+    // 报告缺失不因进程退出 0 算成功。
+    let launchers = serde_json::json!({
+        "schema_version": 1,
+        "launchers": {"noop": {"argv": [node, "-e", "process.exit(0)"], "role": "reviewer",
+            "limits": {"max_minutes": 1}, "trusted": true}}
+    });
+    fs::write(trusted.path().join("launchers.json"), launchers.to_string()).unwrap();
+    let out = run("noop");
+    assert!(!out.status.success());
     let payload: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(payload["delivery_status"], "review_report_missing");
 }

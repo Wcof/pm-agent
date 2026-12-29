@@ -57,11 +57,29 @@ pub(super) fn default_rule_contract_path(path: &str) -> String {
 }
 
 pub fn doc_compile_contract(root: &Path, input: &DocCompileContractInput) -> StudioResult<Value> {
+    compile_for_run(root, input, None)
+}
+
+pub(super) fn compile_for_run(
+    root: &Path,
+    input: &DocCompileContractInput,
+    run: Option<&str>,
+) -> StudioResult<Value> {
     let write = input.write.unwrap_or(false);
     let workspace = if write {
         Workspace::open(root)?
     } else {
         Workspace::inspect(root)?
+    };
+    // The projection replaces the whole contract, so no chapter lease authorizes it.
+    let _lease = if write {
+        crate::workbench::requests::guard_doc_replacements(
+            workspace.root(),
+            &[text_change(norm(&input.path), String::new())],
+            run,
+        )?
+    } else {
+        Vec::new()
     };
     let revision = if write {
         Some(workspace.snapshot()?.revision)
@@ -72,11 +90,25 @@ pub fn doc_compile_contract(root: &Path, input: &DocCompileContractInput) -> Stu
     let (mut result, contract) = project_contract(&workspace, input, &text)?;
     if let Some(revision) = revision
         && result["fatal"] == false
+        && result["rule_count"] != 0
     {
         workspace.commit(document_change_set(revision, vec![contract]))?;
         result["written"] = json!(true);
     }
     Ok(result)
+}
+
+fn contract_path(input: &DocCompileContractInput, doc: &ParsedDoc) -> String {
+    input
+        .rule_contract_path
+        .as_deref()
+        .or_else(|| {
+            doc.frontmatter
+                .get("rule_contract_path")
+                .and_then(Value::as_str)
+        })
+        .map(norm)
+        .unwrap_or_else(|| default_rule_contract_path(&input.path))
 }
 
 // 使用待提交的正文做结构检查，避免在持有工作区写锁时重入读取或编译旧版本。
@@ -86,34 +118,28 @@ pub(super) fn project_contract(
     text: &str,
 ) -> StudioResult<(Value, FileChange)> {
     let doc = parse_doc(text);
-    let front = &doc.frontmatter;
     let mut diagnostics = doc.diagnostics.clone();
     diagnostics.extend(crate::delivery::prd_template_diagnostics_for(
         workspace, text, None,
     )?);
-    let default_path = default_rule_contract_path(&input.path);
-    let target = input
-        .rule_contract_path
-        .clone()
-        .or_else(|| {
-            front
-                .get("rule_contract_path")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-        .unwrap_or(default_path);
-    let target_norm = norm(&target);
+    let target_norm = contract_path(input, &doc);
     checked_path(workspace.root(), &target_norm)?;
     if !target_norm.starts_with(&workspace.data_path("artifacts/"))
         || !target_norm.ends_with(".json")
     {
         return Err(StudioError::new(
             "PATH_REJECTED",
-            target,
+            target_norm,
             "规则契约须为业务产物目录下的 JSON 文件",
         ));
     }
     let fatal = fatal_diagnostics(&diagnostics);
+    if !fatal && doc.rules.is_empty() {
+        diagnostics.push(json!({
+            "code": "EMPTY_RULE_PROJECTION", "severity": "warning",
+            "message": "正文没有可编译的规则，不写入规则契约",
+        }));
+    }
     let structure_warnings = if document_template(text).is_none() {
         json!(["未声明 template：按自由文档宽容处理，不触发 4 条模板门禁"])
     } else {
@@ -190,15 +216,37 @@ pub(super) fn bounded_history(history: &mut Value) -> StudioResult<String> {
     }
 }
 
+// 同名文件也可能由其他文档或人工独立维护。只接续原稿在同一路径的完整投影。
+fn matches_previous_projection(
+    input: &DocCompileContractInput,
+    before: &str,
+    target: &str,
+    stored: &Value,
+) -> bool {
+    let previous = parse_doc(before);
+    !previous.rules.is_empty()
+        && !fatal_diagnostics(&previous.diagnostics)
+        && contract_path(input, &previous) == target
+        && stored.as_array() == Some(&previous.rules)
+}
+
 /// 结构诊断允许保留草稿。通过诊断后的契约与历史、正文一同提交和恢复。
 pub(super) fn save_document(
     workspace: &Workspace,
     revision: &str,
     path: &str,
+    before: &str,
     text: &str,
     history: &mut Value,
     sync: bool,
 ) -> StudioResult<Value> {
+    if norm(path).starts_with(&workspace.data_path("artifacts/reviews/")) {
+        return Err(StudioError::new(
+            "REVIEW_IMMUTABLE",
+            path,
+            "评审原件只读，答复请写入交付报告",
+        ));
+    }
     if text.len() as u64 > MAX_DOC_BYTES {
         return Err(StudioError::new("SIZE_LIMIT", path, "单文件上限 2 MiB"));
     }
@@ -214,12 +262,29 @@ pub(super) fn save_document(
             Ok((result, contract)) => {
                 status["path"] = json!(contract.path);
                 status["rule_count"] = result["rule_count"].clone();
-                if result["rule_count"] != 0 || workspace.exists(&contract.path)? {
-                    if result["fatal"] == true {
-                        status["warning"] = json!("规则契约未同步，请检查规则字段和画板绑定");
-                    } else {
+                if result["fatal"] == true {
+                    status["warning"] = json!("规则契约未同步，请检查规则字段和画板绑定");
+                } else if !workspace.exists(&contract.path)? {
+                    if result["rule_count"] != 0 {
                         changes.push(contract);
                         status["synced"] = json!(true);
+                    }
+                } else if result["rule_count"] == 0 {
+                    status["warning"] =
+                        json!("正文没有可编译的规则，未同步。已保留原契约，请核对后复验");
+                } else {
+                    let stored =
+                        serde_json::from_slice::<Value>(&workspace.read_bytes(&contract.path)?)
+                            .unwrap_or(Value::Null);
+                    if stored == result["rules"] {
+                        status["synced"] = json!(true);
+                    } else if matches_previous_projection(&input, before, &contract.path, &stored) {
+                        changes.push(contract);
+                        status["synced"] = json!(true);
+                    } else {
+                        status["warning"] = json!(
+                            "已有规则与原稿不一致，未同步。已保留原契约，请核对后再决定是否重新编译"
+                        );
                     }
                 }
             }

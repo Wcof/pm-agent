@@ -306,10 +306,14 @@ test('v3 E2E: ⌘I request → claim → batch → review bar whole-round rollba
   const call = (tool, input) => JSON.parse(execFileSync(bin, ['--root', dir, 'call', tool, '--input', JSON.stringify(input)]).toString());
   const claimed = call('design_requests', { directory: 'rooms', action: 'claim', id: req.id, actor: 'agent-e2e', run_id: 'run-e2e' });
   assert.equal(claimed.request.status, 'claimed');
-  const gedited = call('design_edit', {
+  const requestEdit = {
     directory: 'rooms', schema_version: 1, scope: 'file', file_hashes: { [req.file]: claimed.file_hash },
     group_id: 'grp-e2e-1', actor: { id: 'agent-e2e', name: 'E2E Agent', color: '#2F6BFF' },
     change: { action: 'batch', ops: [{ action: 'edit', file: 'index.html', selector: '.app-name', text: '已改标题' }] },
+  };
+  assert.throws(() => call('design_edit', requestEdit), (e) => String(e.stderr).includes('REQUEST_NOT_OWNED'));
+  const gedited = call('design_edit', {
+    ...requestEdit, change: { ...requestEdit.change, run_id: claimed.request.run_id },
   });
   assert.equal(gedited.group_id, 'grp-e2e-1');
   call('design_requests', { directory: 'rooms', action: 'complete', id: req.id, run_id: 'run-e2e', group_id: 'grp-e2e-1', note: '改好了' });

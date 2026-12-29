@@ -1231,7 +1231,7 @@ export function openProject(project, relative) {
   const { base, root, location, filename, load } = catalog(project, relative);
   const generationDir = path.join(base, location, 'generation');
   const checkpointsDir = path.join(base, location, 'checkpoints');
-  const { readRequestsState, requestsDispatch, createRequest, requestCounts } =
+  const { readRequestsState, requestsDispatch, createRequest, requestCounts, withEditLease } =
     openRequests({ base, root, location, load });
   const {
     listCheckpointsSummary, validateCheckpointOwnershipBeforeRun, recordCheckpoint,
@@ -1543,7 +1543,7 @@ export function openProject(project, relative) {
     const lockPath = path.join(home, 'writing.lock');
     const token = acquireLockSync(lockPath, body._lock_budget_ms ?? LOCK_BUDGET_MS);
     try {
-      return saveLockedSection(body);
+      return withEditLease(body, saveLockedSection);
     } finally {
       releaseLockFile(lockPath, token);
     }
@@ -1554,7 +1554,7 @@ export function openProject(project, relative) {
     const lockPath = path.join(home, 'writing.lock');
     const token = await acquireLockAsync(lockPath, body._lock_budget_ms ?? LOCK_BUDGET_MS);
     try {
-      return saveLockedSection(body);
+      return withEditLease(body, saveLockedSection);
     } finally {
       releaseLockFile(lockPath, token);
     }

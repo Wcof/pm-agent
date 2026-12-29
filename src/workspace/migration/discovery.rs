@@ -102,10 +102,10 @@ pub fn discover(workspace: &Workspace, input: DiscoverInput) -> StudioResult<Val
         let path = format!("{root}/.pmskill-setup.stamp");
         if workspace.exists(&path)? {
             let fields: BTreeMap<String, Value> = serde_yaml_ng::from_str(&workspace.read(&path)?)
-                .map_err(|error| {
+                .map_err(|_| {
                     StudioError::new(
                         "INVALID_IMPORT_CONFIG",
-                        format!("{path}: {error}"),
+                        &path,
                         "修复 YAML 凭据或显式导入原文",
                     )
                 })?;
@@ -150,6 +150,9 @@ pub fn discover(workspace: &Workspace, input: DiscoverInput) -> StudioResult<Val
         values.dedup();
         values.len() > 1
     });
+    for config in &mut configurations {
+        mask_fields(&mut config.fields);
+    }
     if candidates.len() != 1
         || (input.rules_file.is_none() && fields_conflict && explicit.is_none())
     {
@@ -251,9 +254,58 @@ pub fn discover(workspace: &Workspace, input: DiscoverInput) -> StudioResult<Val
     Ok(
         json!({"status":"ready","artifact_root":root,"configurations":configurations,"files":inventory,
         "import_batches":batches,"findings":findings,
-        "configuration_mapping":{"product_dir":"原始材料位置，导入写入当前 data_root","language":"保存在来源供宿主沿用","kb":"保存在来源，宿主核对授权后通过新项目 personal_roots 注册","agent_rules_file":"来源定位","setup_time":"历史来源时间","pmcontext_exists":"以实际文件盘点核对"},
+        "configuration_mapping":{"product_dir":"原始材料位置，导入写入当前 data_root","language":"保存在来源供宿主沿用","kb":"旧路径仅作迁移线索。由用户通过 memory-local 在本机另行授权，不写入共享来源","agent_rules_file":"来源定位","setup_time":"历史来源时间","pmcontext_exists":"以实际文件盘点核对"},
         "requires_review":["核对字段差异与未知配置","导入批次超出事务容量时继续拆分","历史产物和检查需重新登记及验证","二进制材料保留位置和摘要"]}),
     )
+}
+
+fn mask_fields(fields: &mut BTreeMap<String, Value>) -> bool {
+    let mut masked = false;
+    for key in ["kb", "知识库", "知识库路径", "personal_roots"] {
+        if let Some(field) = fields.get_mut(key) {
+            *field = json!("[本机配置已省略]");
+            masked = true;
+        }
+    }
+    masked
+}
+
+/// V1 在规则块和安装记录中保存了私人目录。原件留在原地，共享版本只保留字段名。
+pub(super) fn shareable(path: &str, text: String) -> StudioResult<String> {
+    if path.ends_with(".pmskill-setup.stamp") {
+        let mut fields =
+            serde_yaml_ng::from_str::<BTreeMap<String, Value>>(&text).map_err(|_| {
+                StudioError::new("INVALID_IMPORT_CONFIG", path, "在本机核实旧配置后再导入")
+            })?;
+        if mask_fields(&mut fields) {
+            return serde_yaml_ng::to_string(&fields).map_err(|_| {
+                StudioError::new("INVALID_IMPORT_CONFIG", path, "核对已省略的本机字段")
+            });
+        }
+    }
+    if matches!(path, "AGENTS.md" | "CLAUDE.md") {
+        let mut in_block = false;
+        let mut output = String::new();
+        for line in text.split_inclusive('\n') {
+            if let Some(title) = line.trim().strip_prefix("## ") {
+                in_block = title.trim() == "PMSkill";
+            }
+            if in_block
+                && let Some(field) = line.trim().strip_prefix("- ")
+                && let Some((key, _)) = field.split_once('：').or_else(|| field.split_once(':'))
+                && matches!(
+                    key.trim(),
+                    "知识库" | "知识库路径" | "kb" | "personal_roots"
+                )
+            {
+                output.push_str(&format!("- {key}：[本机配置已省略]\n"));
+            } else {
+                output.push_str(line);
+            }
+        }
+        return Ok(output);
+    }
+    Ok(text)
 }
 
 /// 旧配置可以使用项目内绝对路径或 ./ 前缀，读取仍受工作区路径边界约束。

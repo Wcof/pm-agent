@@ -1,6 +1,6 @@
 # PM Studio 4.0 工作台与插件协议（v2）
 
-PM Studio 4.0 的默认入口是**工作台首页**：消息通知、人的待办、Agent 任务、统计指标、项目概览与插件状态。主体只保留首页、工作台核心、协议和接入协议；消息、待办、任务、文档、原型都是插件贡献。
+可视化工作台由 Persons Studio 承载。本仓仅分发宿主协议与核心能力。工作台的默认入口是**工作台首页**：消息通知、人的待办、Agent 任务、统计指标、项目概览与插件状态。主体只保留首页、工作台核心、协议和接入协议；消息、待办、任务、文档、原型都是插件贡献。
 
 `protocol: 1` 清单与原有 5 个内置插件 ID 全量兼容；`protocol: 2` 增加 MCP 懒启动、Skill 渐进披露、`contributes` 视图/指令与沙箱 iframe 桥接。
 
@@ -94,7 +94,7 @@ pm-studio workbench-action workbench_todo_create --input '{"title":"写周报"}'
 
 ## 融入其他宿主
 
-工作台核心与界面分离；DeepSeek Harness 适配见 `adapters/dsh-workbench/`（Host 工具 + Client 主面板）和 `adapters/dsh-workbench-mcp/`（轻量 MCP 工具）。工作台业务插件只依赖工作台协议，不需要知道 DSH 或其他宿主。
+DeepSeek Harness 的「我的工作台」面板由 Persons Studio 提供。PM Agent 的项目组合包注册当前项目的 MCP 服务和原生 Hook。工作台业务插件继续使用工作台协议。接入步骤见[安装说明](install.md#deepseek-harness)。
 
 
 ## 协议 v2：标准 MCP、Skill 与插槽视图（4.0）
@@ -139,9 +139,16 @@ pm-studio workbench-action workbench_todo_create --input '{"title":"写周报"}'
 
 ### 统一派单总线 `workbench_requests`
 
+仅处理受管派单时使用。用 `list` 找 `pending`，依次 `claim`、按需 `renew`、`complete` 或 `reject`。认领 `target.file` 为 `.pm-studio/handoffs/*.md` 时严格路径与非符号链接校验后内联 `handoff_content`（≤16 KiB，超长按字符边界截断并 `handoff_truncated:true`）。
+
+- 接入前只读核对 `workbench_protocol.request_features` 或工具输入定义。按实际支持的字段发送。旧端拒绝未知字段，不能先试写再改格式重发。普通工作由工作台记录，已有派单只认领。
+- 明确委托项目时，调用方先核对来源、授权与登记的真实目录，在每次调用中携带 `scope=project`、绝对路径 `project_root` 和先前登记的 `expected_project_id`（来自 `project_open.config.id`）。普通队列在受管写入时保存项目编号，绑定不符返回 `PROJECT_MISMATCH`。列表与首页不把原目录不同的历史派单归到当前项目。画布按每次选定的根和预期编号检查。旧端无法核验时停用对应受限动作。项目编号、路径和租约均不能证明成员权限。
+- `scope=personal` 不与项目根并传，个人画布列表为空，画布写入限项目。`scope=all` 只用于列表，不接收预期编号。显式项目失效时拒绝，只有旧调用同时省略范围和项目根且运行根未初始化时才默认使用个人队列。
+- 发送前保存来源、范围、输入与操作号。`create` 的 `workbench`、`project`、`doc` 支持可选 `operation_id`（1 至 100 位英文字母、数字、短横线或下划线）。原队列同号同内容重放返回 `request.id` 和 `replayed=true`，异内容返回 `OPERATION_CONFLICT`。终态裁剪后返回 `request=null`、`request_id` 和 `pruned=true`，保留原编号待核对。旧端、无号或画布创建丢失回执时仅人工核对，不按标题补单。
+- 普通队列和操作回执一次写入。回执无到期时间，最多 2000 条。满额返回 `OPERATION_LOG_FULL`，记录无法核对返回 `OPERATION_LOG_INVALID`。200 条全活跃或文件超过 4 MiB 返回 `SIZE_LIMIT`。均保留原件，暂停相关创建，不换号或去掉操作号重试。
 - 项目级 `<project>/.pm-studio/workbench/requests.json`，个人级 `<PM_STUDIO_HOME>/workbench/requests.json`；同名 `.lock` 用 `create_new` PID 锁（死 PID 立即回收、30 秒损坏回退、最多等 2 秒后 `WORKSPACE_BUSY`），原子 rename 落盘，容量 200 条（裁剪最旧终态）。
-- `kind`: `workbench | project | doc | canvas`；`status`: `pending → claimed → done | rejected`，`pending|claimed → cancelled`。`claim` 必须 `id + actor + run_id`，租约 300000ms，过期可被新 Agent 接管；`renew`/`complete`/`reject` 校验 `run_id` 归属（`REQUEST_NOT_OWNED`）；`force_release` 为人工释放。
-- `claim` 对 `kind: "doc"` 自动按当前磁盘文件重定位 anchor，返回 `{request,current_digest,stale,scoped_content}`；`kind: "canvas"` 透明桥接 `design_requests`（含 selector 子树片段）。`doc_edit` 带 `run_id` 自动在锁内续期对应 doc 租约；`design_generation` 继续自动续期 canvas 租约。
+- `kind` 可为 `workbench | project | doc | canvas`。认领使用 `claim`，提交 `id`、`actor` 和本次独立的 `run_id`。租约为 5 分钟。到期后换运行接管，原运行不得续期、写回、完成或驳回。人工可 `force_release` 或 `cancel`。取消后迟到结果以 `REQUEST_CANCELLED` 拒绝，过期、释放或已转交的原运行以 `REQUEST_NOT_OWNED` 拒绝。重新派单使用新的运行身份。
+- `claim` 对文档返回 `request`、`current_digest`、`stale` 和 `scoped_content`，对画布通过 `design_requests` 返回选区。原稿变化时先重读。文档派单通过 `doc_edit.run_id` 写回目标文件与章节，画布派单通过 `design_edit.change.run_id` 写回目标画板文件。批量操作逐项核对目标。认领期间不能通过 `changes_prepare` 或旧提案覆盖受管文档或画板，使用对应编辑入口。写回前在派单锁内核对运行和有效租约，持锁到业务事务结束。`design_generation` 只续期未过期的画布租约。单独的人工编辑和无派单的普通编辑沿用原有修订与锁校验。此保护限项目内受控入口及保留的派单记录，不终止外部进程。
 - `prompt` ≤4000 字符；`snippet` 截断至 2048 字节；两者与文档正文**绝不**写入 observability 日志（只记 tool/run_id/outcome/duration_ms/error_code）。
 - `pm-tasks` 聚合个人与项目的 pending/claimed 派单（画布队列已由 canvas 路径贡献则去重），停用 `pm-tasks` 即整体隐藏。
 - 示例插件：`examples/workbench-plugins/weekly-brief`（v2 slot 非 PM 周报卡片）与 `examples/workbench-plugins/mcp-reference`（标准 MCP 连接器模板，`node server.mjs`）。

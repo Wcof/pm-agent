@@ -17,27 +17,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::path::Path;
 
-/// v5.2 DSH-01：sources/ 只开放 capture-snapshot 的受控输出文件类型。
-fn snapshot_source_artifact(path: &str, sources_prefix: &str) -> bool {
-    let Some(rel) = path.strip_prefix(sources_prefix) else {
-        return false;
-    };
-    let parts: Vec<&str> = rel.split('/').collect();
-    let Some(name) = parts.last() else {
-        return false;
-    };
-    let lower = name.to_ascii_lowercase();
-    match lower.as_str() {
-        "tokens.json" | "capture-manifest.json" => true,
-        _ if lower.ends_with(".png") => {
-            parts.len() >= 2 && parts[parts.len() - 2] == "screenshots" && name.len() > 4
-        }
-        _ if lower.ends_with(".html") => {
-            parts.len() >= 2 && parts[parts.len() - 2] == "pages" && name.len() > 5
-        }
-        _ => false,
-    }
-}
+mod artifacts;
+mod context;
 
 /// 边界先解析所有类型和未知字段，再打开工作区产生副作用。
 pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Value> {
@@ -69,7 +50,10 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
             })?;
         return crate::design::design_requests(root, input);
     }
-    let (name, arguments) = resolve_deprecated_alias(name, arguments)?;
+    let (name, mut arguments) = resolve_deprecated_alias(name, arguments)?;
+    if let Some(trace) = &trace {
+        super::types::bind_edit_run(&name, &mut arguments, trace)?;
+    }
     let name = name.as_str();
     let request: Request = serde_json::from_value(json!({"tool":name,"arguments":arguments}))
         .map_err(|error| {
@@ -87,6 +71,7 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
             }
         })?;
     match &request {
+        Request::HumanReview(_) => return Err(super::review::unavailable()),
         Request::WorkbenchHome(input) => {
             return crate::workbench::home(root, input);
         }
@@ -100,7 +85,6 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
             return crate::workbench::requests::handle(root, input);
         }
         Request::DocRead(input) => return crate::doc::doc_read(root, input),
-        Request::DocEdit(input) => return crate::doc::doc_edit(root, input),
         Request::WorkbenchTodo(input) => {
             return execute_workbench_todo(input);
         }
@@ -135,6 +119,18 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
         if name != "task_start" {
             let workspace = Workspace::open_readonly(root)?;
             let task = workflow::read_task(&workspace, &trace.task_id)?;
+            if task
+                .contract
+                .run_id
+                .as_ref()
+                .is_some_and(|run| run != &trace.run_id)
+            {
+                return Err(StudioError::new(
+                    "INVALID_TRACE",
+                    &trace.run_id,
+                    "使用任务原始运行身份",
+                ));
+            }
             if name.starts_with("artifact_")
                 && !task
                     .contract
@@ -174,33 +170,38 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
                 "task_id 与 run_id 必须同时等于 _trace 的显式身份",
             ));
         }
-        if let Ok(workspace) = Workspace::open_readonly(root) {
-            for path in workspace.files(".pm-studio/runs").unwrap_or_default() {
-                if let Ok(text) = workspace.read(&path)
-                    && let Ok(task) = serde_json::from_str::<workflow::Task>(&text)
-                    && task.id != input.input.id
-                    && task.contract.run_id.as_deref() == Some(run_id)
-                {
-                    return Err(StudioError::new(
-                        "AUTOPILOT_RUN_CONFLICT",
-                        run_id,
-                        "同一 run_id 已关联另一个任务；本轮不能重复开张或改变归属",
-                    ));
-                }
-            }
-        }
     }
     match request {
+        Request::ChangesPrepare(input) if input.adoption.is_some() => {
+            return context::adopt(root, input);
+        }
+        Request::DocEdit(input) => return crate::doc::doc_edit(root, &input),
         Request::DesignSnapshot(input) => return crate::design::snapshot(root, input),
         Request::DesignRead(input) => {
             return crate::design::interact(root, serde_json::to_value(input)?, false);
         }
         Request::DesignEdit(input) => {
-            return crate::design::interact(root, serde_json::to_value(input)?, true);
+            let result = crate::design::interact(root, serde_json::to_value(input)?, true)?;
+            if result["affected"]["files"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty())
+            {
+                crate::recovery::after_commit(root);
+            }
+            return Ok(result);
         }
-        Request::DesignGeneration(input) => return crate::design::generation(root, input),
+        Request::DesignGeneration(input) => {
+            let finished = matches!(input.phase, crate::design::GenerationPhase::End);
+            let result = crate::design::generation(root, input)?;
+            if finished {
+                crate::recovery::after_commit(root);
+            }
+            return Ok(result);
+        }
         Request::DesignMeasure(input) => return crate::design::measure(root, input),
-        Request::MethodSearch(input) => return capabilities::search(&input.query, input.limit),
+        Request::MethodSearch(input) => {
+            return capabilities::search_with_steps(&input.query, input.limit, input.include_steps);
+        }
         Request::MethodRead(input) => {
             return capabilities::read_sliced(
                 &input.id,
@@ -215,17 +216,7 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
         Request::CapabilityMatch(input) => {
             return capabilities::match_tools(input.needs, input.available, input.setup_plans);
         }
-        Request::ProjectOpen(input) => {
-            return match input.initialize {
-                Some(config) => Ok(serde_json::to_value(Workspace::initialize(root, config)?)?),
-                None => {
-                    let workspace = Workspace::open_readonly(root)?;
-                    let mut snapshot = serde_json::to_value(workspace.snapshot()?)?;
-                    snapshot["summary"] = project_open_summary(&workspace)?;
-                    Ok(snapshot)
-                }
-            };
-        }
+        Request::ProjectOpen(input) => return project_open_summary(root, input),
         _ => {}
     }
     // 纯读接口共享读锁：并发检索和浏览互不阻塞；写接口仍走独占写锁。
@@ -234,6 +225,7 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
         Request::AlignmentCheck(_)
             | Request::ContextSearch(_)
             | Request::ContextRead(_)
+            | Request::KnowledgeHealth(_)
             | Request::TaskList(_)
             | Request::TaskResume(_)
             | Request::ArtifactStatus(_)
@@ -304,51 +296,38 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
             input,
             crate::workspace::migration::promote,
         ),
-        Request::ContextSearch(input) => Ok(serde_json::to_value(memory::retrieve(
-            &workspace,
-            &input.query,
-            input.limit,
-            input.budget,
-        )?)?),
-        Request::ContextRead(input) => {
-            let hit = memory::records(&workspace)?
-                .remove(&input.id)
-                .ok_or_else(|| {
-                    StudioError::new(
-                        "RECORD_NOT_FOUND",
-                        input.id,
-                        "先用 context_search 查询可用记录",
-                    )
-                })?;
-            Ok(serde_json::to_value(hit)?)
-        }
-        Request::TaskResume(input) => workflow::resume(&workspace, &input.id),
-        Request::TaskList(_) => {
-            let mut tasks = Vec::new();
-            for path in workspace.files(".pm-studio/runs")? {
-                if path.ends_with(".json")
-                    && let Ok(text) = workspace.read(&path)
-                    && let Ok(task) = serde_json::from_str::<workflow::Task>(&text)
-                {
-                    tasks.push(json!({"id":task.id,"goal":task.contract.goal,"status":task.status,"stage":task.stage,"revision":task.revision}));
-                }
+        Request::ContextSearch(input) => context::search(workspace, input),
+        Request::ContextRead(input) => context::read(workspace, input),
+        Request::TaskResume(input) => workflow::resume_with_options(&workspace, &input),
+        Request::TaskList(input) => workflow::list(&workspace, &input),
+        Request::TaskStart(input) => {
+            let id = input.input.id.clone();
+            let mut reply = mutate(&mut workspace, name, input, |ws, args, op| {
+                workflow::start(ws, &args.id, args.contract, op)
+            })?;
+            let current = workflow::resume(&workspace, &id)?;
+            for key in [
+                "task",
+                "context",
+                "original_issues",
+                "request_trace",
+                "next_action",
+                "project_revision",
+                "state",
+                "basis",
+                "review_policy",
+                "whole_delivery",
+            ] {
+                reply[key] = current[key].clone();
             }
-            Ok(json!({"tasks":tasks}))
+            Ok(reply)
         }
-        Request::TaskStart(input) => mutate(
-            &mut workspace,
-            name,
-            input,
-            |workspace, input, operation| {
-                workflow::start(workspace, &input.id, input.contract, operation)
-            },
-        ),
         Request::TaskCheckpoint(input) => mutate(
             &mut workspace,
             name,
             input,
             |workspace, input, operation| {
-                workflow::checkpoint(
+                workflow::save_checkpoint(
                     workspace,
                     &input.id,
                     input.task_revision,
@@ -363,7 +342,7 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
             name,
             input,
             |workspace, input, operation| {
-                workflow::revise(
+                workflow::save_revision(
                     workspace,
                     &input.id,
                     input.task_revision,
@@ -378,7 +357,7 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
             name,
             input,
             |workspace, input, operation| {
-                workflow::set_status(
+                workflow::save_status(
                     workspace,
                     &input.id,
                     input.task_revision,
@@ -397,6 +376,13 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
             },
         ),
         Request::ChangesPrepare(input) => {
+            if input.apply_id.is_some() && !input.modules.is_empty() {
+                return Err(StudioError::new(
+                    "INVALID_MODULE",
+                    "提交已有预览不能指定模块",
+                    "准备记录时指定分组",
+                ));
+            }
             if let Some(apply_id) = input.apply_id {
                 return mutate(
                     &mut workspace,
@@ -411,6 +397,11 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
                         let mut change: ChangeSet = serde_json::from_str(
                             &workspace.read(&format!(".pm-studio/prepared/{}.json", input.id))?,
                         )?;
+                        let _lease = crate::workbench::requests::guard_doc_replacements(
+                            workspace.root(),
+                            &change.changes,
+                            trace.as_ref().map(|t| t.run_id.as_str()),
+                        )?;
                         change.operation_id = operation.into();
                         Ok(serde_json::to_value(workspace.commit(change)?)?)
                     },
@@ -418,52 +409,9 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
             }
             let structure_warnings = memory::record_structure_warnings(&input.records);
             let auto_apply = input.auto_apply.unwrap_or(false);
-            let mut changes = memory::prepare_records(&workspace, input.records)?;
+            let mut changes = memory::local::grouped(&workspace, input.records, input.modules)?;
             for artifact in input.artifacts {
-                // v5.2 R2：capture-snapshot 的 sources 快照与画布产物共用 M1 事务入口。
-                let artifacts_prefix = workspace.data_path("artifacts/");
-                let sources_prefix = workspace.data_path("sources/");
-                // v5.2 DSH-05b：交付摘要固定在 <data>/artifacts/deliveries/<run_id>.md。
-                let deliveries_prefix = workspace.data_path("artifacts/deliveries/");
-                let in_deliveries =
-                    artifact.path.starts_with(&deliveries_prefix) && artifact.path.ends_with(".md");
-                if in_deliveries {
-                    let stem = artifact
-                        .path
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or_default()
-                        .trim_end_matches(".md");
-                    let issues = crate::doc::run_report::validate_run_report_for(
-                        &artifact.content,
-                        stem,
-                        None,
-                    );
-                    if !issues.is_empty() {
-                        return Err(StudioError::new(
-                            "AUTOPILOT_REPORT_INVALID",
-                            format!("{}：{}", artifact.path, issues.join("；")),
-                            "交付报告须使用显式 template: run-report、六节标准结构，且 run_id 与文件名一致",
-                        ));
-                    }
-                }
-                // v5.2 DSH-06：评审原件在 artifacts/reviews/<run_id>-r<n>.md，历史原件不可覆盖。
-                let in_reviews = artifact
-                    .path
-                    .starts_with(&workspace.data_path("artifacts/reviews/"))
-                    && artifact.path.ends_with(".md");
-                if in_reviews {
-                    crate::workflow_review::guard_artifact_change(&workspace, &artifact)?;
-                }
-                if !artifact.path.starts_with(&artifacts_prefix)
-                    && !snapshot_source_artifact(&artifact.path, &sources_prefix)
-                {
-                    return Err(StudioError::new(
-                        "PATH_REJECTED",
-                        artifact.path,
-                        "公开文件变更仅接受 artifacts/ 目录产物（含 artifacts/deliveries/ 下合法 run-report）或 sources/ 下快照文件（screenshots/*.png、pages/*.html、tokens.json、capture-manifest.json）",
-                    ));
-                }
+                artifacts::validate(&workspace, &artifact)?;
                 changes.push(artifact);
             }
             let change = ChangeSet {
@@ -472,6 +420,11 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
                 reason: input.reason,
                 changes,
             };
+            let _lease = crate::workbench::requests::guard_doc_replacements(
+                workspace.root(),
+                &change.changes,
+                trace.as_ref().map(|t| t.run_id.as_str()),
+            )?;
             if auto_apply {
                 let receipt = workspace.commit(change)?;
                 let revision = receipt.revision.clone();
@@ -501,9 +454,31 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
             },
         ),
         Request::ArtifactStatus(input) => {
-            delivery::status_with_options(&workspace, &input.id, input.verbose)
+            let mut status = delivery::status_with_options(&workspace, &input.id, input.verbose)?;
+            status["result_scope"] = json!("artifact");
+            status["whole_delivery"] = json!("unverified");
+            if let Some(trace) = &trace {
+                let task = workflow::read_task(&workspace, &trace.task_id)?;
+                status["review_policy"] =
+                    crate::review_policy::for_task(&workspace, &task)?.status(&workspace, &task)?;
+            }
+            Ok(status)
         }
-        Request::ChangeImpact(input) => crate::change_impact::analyze(&workspace, &input),
+        Request::ChangeImpact(input) => {
+            let mut result = crate::change_impact::analyze(&workspace, &input)?;
+            if let Some(trace) = &trace {
+                let task = workflow::read_task(&workspace, &trace.task_id)?;
+                let policy = crate::review_policy::for_task(&workspace, &task)?;
+                if policy.required
+                    || result["review_policy"]["state"] == "unknown"
+                        && result["change_tier"] == "ui_local"
+                {
+                    result["review_required"] = json!(policy.required);
+                    result["review_policy"] = policy.status(&workspace, &task)?;
+                }
+            }
+            Ok(result)
+        }
         Request::KnowledgeHealth(_) => memory::health(&workspace),
         _ => Err(StudioError::new(
             "UNKNOWN_TOOL",
@@ -513,11 +488,11 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
     }
 }
 
-fn mutate<T: Serialize>(
+fn mutate<T: Serialize, R>(
     workspace: &mut Workspace,
     tool: &str,
     request: Mutation<T>,
-    operation: impl FnOnce(&Workspace, T, &str) -> StudioResult<Value>,
+    operation: impl FnOnce(&Workspace, T, &str) -> StudioResult<R>,
 ) -> StudioResult<Value> {
     let fingerprint = digest(&serde_json::to_vec(
         &json!({"tool":tool,"request":request}),
@@ -561,6 +536,16 @@ fn dispatch_tool_call(
             "INVALID_INPUT",
             "arguments 必须是 JSON 对象",
             "传入目标工具的参数对象",
+        ));
+    }
+    if let Some(outer) = trace
+        && let Some(inner) = trace_context(&arguments)?
+        && (outer.task_id != inner.task_id || outer.run_id != inner.run_id)
+    {
+        return Err(StudioError::new(
+            "INVALID_TRACE",
+            &inner.run_id,
+            "嵌套工具与外层调用身份不一致",
         ));
     }
     if let Some(trace) = trace

@@ -98,7 +98,7 @@ pub(super) fn doc_read_slice(
         return Err(invalid("rule_ids 最多 32 个", "按规则拆分查询"));
     }
     let bound = board_bound_sections(doc);
-    let all_boards = available_boards(doc);
+    let all_boards = available_boards(&bound);
     let mut selected: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
     let mut unmatched_boards = Vec::new();
     for board in &targets {
@@ -113,26 +113,14 @@ pub(super) fn doc_read_slice(
             unmatched_boards.push(board.clone());
         }
     }
-    let mut explicit_rule_ids: BTreeSet<String> = BTreeSet::new();
-    for token in rule_tokens {
-        for rule in &doc.rules {
-            if rule["id"]
-                .as_str()
-                .is_some_and(|id| rule_token_matches(id, token))
-            {
-                explicit_rule_ids.insert(rule["id"].as_str().unwrap_or("").to_ascii_lowercase());
-            }
-        }
-    }
+    let explicit_rule_ids = requested_rules(doc, rule_tokens);
     if !explicit_rule_ids.is_empty() {
         for (index, _) in &bound {
-            let content = section_text(doc, *index);
-            if doc.rules.iter().any(|rule| {
-                rule["id"].as_str().is_some_and(|id| {
-                    explicit_rule_ids.contains(&id.to_ascii_lowercase())
-                        && contains_rule_token(&content, id)
-                })
-            }) {
+            let lower = section_text(doc, *index).to_ascii_lowercase();
+            if explicit_rule_ids
+                .iter()
+                .any(|id| contains_rule_token(&lower, id))
+            {
                 selected.entry(*index).or_default().insert("rule".into());
             }
         }
@@ -142,18 +130,11 @@ pub(super) fn doc_read_slice(
             }
         }
     }
-    let mut matched_rules: BTreeSet<String> = explicit_rule_ids.clone();
+    let mut matched_rules = explicit_rule_ids;
     let mut matched_sections = Vec::new();
     for (index, kinds) in &selected {
         let content = section_text(doc, *index);
-        for rule in &doc.rules {
-            if rule["id"]
-                .as_str()
-                .is_some_and(|id| contains_rule_token(&content, id))
-            {
-                matched_rules.insert(rule["id"].as_str().unwrap_or("").to_ascii_lowercase());
-            }
-        }
+        matched_rules.extend(referenced_rules(doc, &content).map(str::to_ascii_lowercase));
         let boards = explicit_board_bindings(&content);
         let matched_by = if kinds.len() == 2 {
             "board+rule"
@@ -162,11 +143,13 @@ pub(super) fn doc_read_slice(
         } else {
             "rule"
         };
-        matched_sections.push(slice_section_value(doc, *index, &boards, matched_by));
+        matched_sections.push(slice_section_value(
+            doc, *index, &content, &boards, matched_by,
+        ));
     }
     let matched_rules = matched_rule_objects(doc, &matched_rules);
     let (global_sections, global_truncated) = if input.include_global.unwrap_or(true) {
-        global_section_slice(doc)
+        global_section_slice(doc, &bound)
     } else {
         (Vec::new(), false)
     };
@@ -274,22 +257,21 @@ pub(super) fn doc_read_slice_feature(
     input: &DocReadInput,
 ) -> StudioResult<Value> {
     let current_table = parse_feature_tables(doc);
-    let current_is_feature = document_doc_type(text).as_deref() == Some("feature-list")
+    let current_is_feature = doc.frontmatter["doc_type"].as_str().map(str::trim)
+        == Some("feature-list")
         || !current_table.features.is_empty();
     let feature_path = find_feature_doc_path(root, path, input, current_is_feature);
-    let (feature_doc_text, feature_doc_digest) = match feature_path.as_deref() {
+    let (parsed, feature_doc_digest) = match feature_path.as_deref() {
         Some(feature_path) if norm(feature_path) != norm(path) => {
             match read_doc_text(root, feature_path) {
-                Ok((body, digest)) => (body, digest),
-                Err(_) => (String::new(), String::new()),
+                Ok((body, digest)) => (parse_feature_tables(&parse_doc(&body)), digest),
+                Err(_) => (features::FeatureTableDoc::default(), String::new()),
             }
         }
-        Some(_) => (text.to_owned(), file_digest.to_owned()),
-        None => (String::new(), String::new()),
+        Some(_) => (current_table, file_digest.to_owned()),
+        None => (features::FeatureTableDoc::default(), String::new()),
     };
-    let feature_doc = parse_doc(&feature_doc_text);
-    let parsed = parse_feature_tables(&feature_doc);
-    let all_features = parsed.features.clone();
+    let all_features = &parsed.features;
     let matched_features = all_features
         .iter()
         .filter(|feature| feature_matches_filter(feature, input))
@@ -344,81 +326,54 @@ pub(super) fn doc_read_slice_feature(
             selected.entry(index).or_default().insert("anchor".into());
         }
     }
-    let mut explicit_rule_ids: BTreeSet<String> = BTreeSet::new();
-    for token in &rule_tokens {
-        for rule in &doc.rules {
-            if rule["id"]
-                .as_str()
-                .is_some_and(|id| rule_token_matches(id, token))
-            {
-                explicit_rule_ids.insert(rule["id"].as_str().unwrap_or("").to_ascii_lowercase());
-            }
-        }
-    }
-    for (index, _kinds) in selected.clone() {
-        let content = section_text(doc, index);
-        for rule in &doc.rules {
-            if containing_rule_id(rule, &content) {
-                let id = rule["id"].as_str().unwrap_or("").to_ascii_lowercase();
-                selected.entry(index).or_default().insert("rule".into());
-                let _ = id;
-            }
-        }
-    }
+    let explicit_rule_ids = requested_rules(doc, &rule_tokens);
     let mut matched_rule_ids = explicit_rule_ids.clone();
+    let mut matched_sections = Vec::new();
     let mut index_warnings: Vec<Value> = Vec::new();
     let mut warning_rule_ids: BTreeSet<String> = BTreeSet::new();
-    for (index, kinds) in &selected {
-        let content = section_text(doc, *index);
-        for rule in &doc.rules {
-            if containing_rule_id(rule, &content) {
-                let id = rule["id"].as_str().unwrap_or("").to_ascii_lowercase();
-                matched_rule_ids.insert(id.clone());
-                if kinds.contains("board")
-                    && !explicit_rule_ids.contains(&id)
-                    && warning_rule_ids.insert(id.clone())
-                {
-                    let board = explicit_board_bindings(&content)
-                        .first()
-                        .cloned()
-                        .unwrap_or_default();
-                    let feature_id = matched_features
-                        .iter()
-                        .find(|feature| {
-                            feature["links"]["boards"].as_array().is_some_and(|items| {
-                                items
-                                    .iter()
-                                    .any(|item| item.as_str() == Some(board.as_str()))
-                            })
+    for (index, mut kinds) in selected {
+        let content = section_text(doc, index);
+        let boards_here = explicit_board_bindings(&content);
+        for rule_id in referenced_rules(doc, &content) {
+            kinds.insert("rule".into());
+            let id = rule_id.to_ascii_lowercase();
+            matched_rule_ids.insert(id.clone());
+            if kinds.contains("board")
+                && !explicit_rule_ids.contains(&id)
+                && warning_rule_ids.insert(id.clone())
+            {
+                let board = boards_here.first().map(String::as_str).unwrap_or_default();
+                let feature_id = matched_features
+                    .iter()
+                    .find(|feature| {
+                        feature["links"]["boards"].as_array().is_some_and(|items| {
+                            items.iter().any(|item| item.as_str() == Some(board))
                         })
-                        .and_then(|feature| feature["id"].as_str())
-                        .unwrap_or("")
-                        .to_owned();
-                    index_warnings.push(json!({
-                        "code": "MISSING_RULE_LINK",
-                        "feature_id": feature_id,
-                        "rule_id": rule["id"].as_str().unwrap_or(""),
-                        "board": board,
-                        "message": format!("功能清单漏记规则 {}，已按画板绑定自动补入", rule["id"].as_str().unwrap_or("")),
-                    }));
-                }
+                    })
+                    .and_then(|feature| feature["id"].as_str())
+                    .unwrap_or("")
+                    .to_owned();
+                index_warnings.push(json!({
+                    "code": "MISSING_RULE_LINK",
+                    "feature_id": feature_id,
+                    "rule_id": rule_id,
+                    "board": board,
+                    "message": format!("功能清单漏记规则 {rule_id}，已按画板绑定自动补入"),
+                }));
             }
         }
+        let matched_by = kinds.into_iter().collect::<Vec<_>>().join("+");
+        matched_sections.push(slice_section_value(
+            doc,
+            index,
+            &content,
+            &boards_here,
+            &matched_by,
+        ));
     }
     let matched_rules = matched_rule_objects(doc, &matched_rule_ids);
-    let mut matched_sections = Vec::new();
-    for (index, kinds) in &selected {
-        let content = section_text(doc, *index);
-        let boards_here = explicit_board_bindings(&content);
-        let matched_by = if kinds.len() > 1 {
-            kinds.iter().cloned().collect::<Vec<_>>().join("+")
-        } else {
-            kinds.iter().next().cloned().unwrap_or_default()
-        };
-        matched_sections.push(slice_section_value(doc, *index, &boards_here, &matched_by));
-    }
     let (global_sections, global_truncated) = if input.include_global.unwrap_or(true) {
-        global_section_slice(doc)
+        global_section_slice(doc, &bound)
     } else {
         (Vec::new(), false)
     };
@@ -531,43 +486,122 @@ pub(super) fn doc_read_slice_feature(
         "global_chars": global_chars,
         "slice_chars": matched_chars + global_chars,
         "total_chars": text.chars().count(),
-        "available_boards": available_boards(doc),
+        "available_boards": available_boards(&bound),
         "dependency_context": dependency_context,
         "index_warnings": index_warnings,
     }))
 }
 
-pub(super) fn containing_rule_id(rule: &Value, content: &str) -> bool {
-    rule["id"]
-        .as_str()
-        .is_some_and(|id| contains_rule_token(content, id))
+pub(super) fn comment_counts(comments: &Value) -> BTreeMap<&str, usize> {
+    let mut counts = BTreeMap::new();
+    for comment in comments["comments"].as_array().into_iter().flatten() {
+        if let Some(anchor) = comment["anchor"].as_str() {
+            *counts.entry(anchor).or_default() += 1;
+        }
+    }
+    counts
+}
+
+pub(super) fn outline_view(
+    path: &str,
+    file_digest: &str,
+    text: &str,
+    doc: &ParsedDoc,
+    counts: &BTreeMap<&str, usize>,
+) -> Value {
+    let sections: Vec<Value> = (0..doc.sections.len())
+        .map(|index| section_json(doc, index, counts, false))
+        .collect();
+    json!({
+        "path": norm(path),
+        "file_digest": file_digest,
+        "char_count": text.chars().count(),
+        "frontmatter": doc.frontmatter,
+        "doc_id": doc.frontmatter.get("doc_id").cloned().unwrap_or(Value::Null),
+        "doc_type": doc.frontmatter.get("doc_type").cloned().unwrap_or(Value::Null),
+        "sections": sections,
+        "rule_count": doc.rules.len(),
+        "diagnostics": doc.diagnostics,
+    })
+}
+
+pub(super) fn contract_view(path: &str, file_digest: &str, doc: &ParsedDoc) -> Value {
+    json!({
+        "path": norm(path), "file_digest": file_digest,
+        "rules": doc.rules, "rule_count": doc.rules.len(), "diagnostics": doc.diagnostics,
+    })
+}
+
+pub(super) fn comments_view(path: &str, file_digest: &str, comments: &Value) -> Value {
+    let items = comments["comments"].as_array().cloned().unwrap_or_default();
+    let mut groups: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for comment in &items {
+        let anchor = comment["anchor"].as_str().unwrap_or("").to_owned();
+        groups.entry(anchor).or_default().push(comment.clone());
+    }
+    json!({
+        "path": norm(path), "file_digest": file_digest,
+        "comments": items,
+        "groups": groups.into_iter().map(|(anchor, items)| json!({"anchor": anchor, "comments": items})).collect::<Vec<_>>(),
+    })
+}
+
+pub(super) fn history_view(path: &str, file_digest: &str, dir: &Path) -> StudioResult<Value> {
+    let history = read_history(dir)?;
+    let entries = history["entries"].as_array().cloned().unwrap_or_default();
+    let checkpoints = history["checkpoints"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let summary: Vec<Value> = entries
+        .iter()
+        .map(|entry| {
+            json!({
+                "id": entry["id"], "at": entry["at"], "owner": entry["owner"],
+                "actor_id": entry["actor_id"], "group_id": entry["group_id"],
+                "undone": entry["undone"], "summary": entry["summary"],
+                "anchors": entry.get("anchors").cloned().unwrap_or(json!([])),
+                "before_digest": entry["before_digest"], "after_digest": entry["after_digest"],
+            })
+        })
+        .collect();
+    Ok(json!({
+        "path": norm(path), "file_digest": file_digest,
+        "history": summary, "entries": summary, "checkpoints": checkpoints,
+        "undoable_human": entries.iter().filter(|entry| {
+            entry["owner"] == "human" && entry["undone"] != true
+        }).count(),
+    }))
 }
 
 pub fn doc_read(root: &Path, input: &DocReadInput) -> StudioResult<Value> {
     let root = root.canonicalize()?;
     let (text, file_digest) = read_doc_text(&root, &input.path)?;
-    let doc = parse_doc(&text);
     let dir = sidecar_dir(&root, &input.path)?;
-    let comments = read_comments(&dir);
     let mode = input.mode.as_deref().unwrap_or("outline");
     match mode {
-        "outline" => {
-            let sections: Vec<Value> = (0..doc.sections.len())
-                .map(|index| section_json(&doc, index, &comments, false))
-                .collect();
-            Ok(json!({
-                "path": norm(&input.path),
-                "file_digest": file_digest,
-                "char_count": text.chars().count(),
-                "frontmatter": doc.frontmatter,
-                "doc_id": doc.frontmatter.get("doc_id").cloned().unwrap_or(Value::Null),
-                "doc_type": doc.frontmatter.get("doc_type").cloned().unwrap_or(Value::Null),
-                "sections": sections,
-                "rule_count": doc.rules.len(),
-                "diagnostics": doc.diagnostics,
-            }))
+        "comments" => {
+            return Ok(comments_view(
+                &input.path,
+                &file_digest,
+                &read_comments(&dir),
+            ));
         }
+        "history" => return history_view(&input.path, &file_digest, &dir),
+        _ => {}
+    }
+    let doc = parse_doc(&text);
+    match mode {
+        "outline" => Ok(outline_view(
+            &input.path,
+            &file_digest,
+            &text,
+            &doc,
+            &comment_counts(&read_comments(&dir)),
+        )),
         "section" => {
+            let comments = read_comments(&dir);
+            let counts = comment_counts(&comments);
             let mut anchors: Vec<String> = input.anchors.clone().unwrap_or_default();
             if let Some(anchor) = input.anchor.as_deref() {
                 anchors.push(anchor.to_owned());
@@ -588,7 +622,7 @@ pub fn doc_read(root: &Path, input: &DocReadInput) -> StudioResult<Value> {
                 let index = section_by_anchor(&doc, anchor).ok_or_else(|| {
                     StudioError::new("ANCHOR_NOT_FOUND", anchor, "先用 doc_read outline 查看锚点")
                 })?;
-                let value = section_json(&doc, index, &comments, true);
+                let value = section_json(&doc, index, &counts, true);
                 tables_all.extend(value["tables"].as_array().cloned().unwrap_or_default());
                 out_sections.push(value);
             }
@@ -633,10 +667,7 @@ pub fn doc_read(root: &Path, input: &DocReadInput) -> StudioResult<Value> {
                     .as_ref()
                     .is_some_and(|values| !values.is_empty());
             if !has_filter {
-                return Ok(json!({
-                    "path": norm(&input.path), "file_digest": file_digest,
-                    "rules": doc.rules, "rule_count": doc.rules.len(), "diagnostics": doc.diagnostics,
-                }));
+                return Ok(contract_view(&input.path, &file_digest, &doc));
             }
             if input
                 .rule_ids
@@ -645,84 +676,19 @@ pub fn doc_read(root: &Path, input: &DocReadInput) -> StudioResult<Value> {
             {
                 return Err(invalid("rule_ids 最多 32 个", "按规则拆分查询"));
             }
-            let mut keep: BTreeSet<String> = BTreeSet::new();
-            for token in input.rule_ids.as_deref().unwrap_or(&[]) {
-                for rule in &doc.rules {
-                    if rule["id"]
-                        .as_str()
-                        .is_some_and(|id| rule_token_matches(id, token))
-                    {
-                        keep.insert(rule["id"].as_str().unwrap_or("").to_ascii_lowercase());
-                    }
+            let mut keep = requested_rules(&doc, input.rule_ids.as_deref().unwrap_or(&[]));
+            let bound = board_bound_sections(&doc);
+            for (index, bindings) in &bound {
+                if bindings.iter().any(|board| filter_boards.contains(board)) {
+                    let content = section_text(&doc, *index);
+                    keep.extend(referenced_rules(&doc, &content).map(str::to_ascii_lowercase));
                 }
             }
-            for board in &filter_boards {
-                for (index, bindings) in board_bound_sections(&doc) {
-                    if bindings.iter().any(|candidate| candidate == board) {
-                        let content = section_text(&doc, index);
-                        for rule in &doc.rules {
-                            if rule["id"]
-                                .as_str()
-                                .is_some_and(|id| contains_rule_token(&content, id))
-                            {
-                                keep.insert(rule["id"].as_str().unwrap_or("").to_ascii_lowercase());
-                            }
-                        }
-                    }
-                }
-            }
-            let rules = doc
-                .rules
-                .iter()
-                .filter(|rule| {
-                    rule["id"]
-                        .as_str()
-                        .is_some_and(|id| keep.contains(&id.to_ascii_lowercase()))
-                })
-                .cloned()
-                .collect::<Vec<_>>();
+            let rules = matched_rule_objects(&doc, &keep);
             Ok(json!({
                 "path": norm(&input.path), "file_digest": file_digest,
                 "rules": rules, "rule_count": rules.len(), "total_rule_count": doc.rules.len(),
-                "available_boards": available_boards(&doc), "diagnostics": doc.diagnostics,
-            }))
-        }
-        "comments" => {
-            let items = comments["comments"].as_array().cloned().unwrap_or_default();
-            let mut groups: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-            for comment in &items {
-                let anchor = comment["anchor"].as_str().unwrap_or("").to_owned();
-                groups.entry(anchor).or_default().push(comment.clone());
-            }
-            Ok(json!({
-                "path": norm(&input.path), "file_digest": file_digest,
-                "comments": items,
-                "groups": groups.into_iter().map(|(anchor, items)| json!({"anchor": anchor, "comments": items})).collect::<Vec<_>>(),
-            }))
-        }
-        "history" => {
-            let history = read_history(&dir)?;
-            let entries = history["entries"].as_array().cloned().unwrap_or_default();
-            let checkpoints = history["checkpoints"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
-            let summary: Vec<Value> = entries
-                .iter()
-                .map(|entry| json!({
-                    "id": entry["id"], "at": entry["at"], "owner": entry["owner"],
-                    "actor_id": entry["actor_id"], "group_id": entry["group_id"],
-                    "undone": entry["undone"], "summary": entry["summary"],
-                    "anchors": entry.get("anchors").cloned().unwrap_or(json!([])),
-                    "before_digest": entry["before_digest"], "after_digest": entry["after_digest"],
-                }))
-                .collect();
-            Ok(json!({
-                "path": norm(&input.path), "file_digest": file_digest,
-                "history": summary, "entries": summary, "checkpoints": checkpoints,
-                "undoable_human": entries.iter().filter(|entry| {
-                    entry["owner"] == "human" && entry["undone"] != true
-                }).count(),
+                "available_boards": available_boards(&bound), "diagnostics": doc.diagnostics,
             }))
         }
         other => Err(invalid(

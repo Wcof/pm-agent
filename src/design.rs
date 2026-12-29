@@ -219,7 +219,6 @@ pub(crate) fn interact(root: &Path, input: Value, write: bool) -> StudioResult<V
     } else {
         None
     };
-
     let mut child = Command::new("node")
         .args([
             "--input-type=module",
@@ -302,6 +301,8 @@ pub(crate) fn interact(root: &Path, input: Value, write: bool) -> StudioResult<V
             "UNDO_CONFLICT",
             "ELEMENT_LOCKED",
             "GROUP_OWNERSHIP_MISMATCH",
+            "REQUEST_NOT_OWNED",
+            "REQUEST_CANCELLED",
             "INVALID_INPUT",
         ]
         .into_iter()
@@ -315,7 +316,6 @@ pub(crate) fn interact(root: &Path, input: Value, write: bool) -> StudioResult<V
         return Err(StudioError::new(code, stderr, next_action));
     }
     let result: Value = serde_json::from_slice(&output.stdout)?;
-
     // 隐式光标联动：CRUD 完成后自动写入短期活动标记，不阻断已完成业务写入。
     if write {
         emit_implicit_edit_presence(&root, directory, actor.as_ref(), &result);
@@ -1433,15 +1433,11 @@ fn bundled_canvas() -> StudioResult<std::path::PathBuf> {
 pub fn launch(root: &Path, directory: &str, flags: &[String]) -> StudioResult<()> {
     let root = root.canonicalize()?;
     check_directory(&root, directory)?;
-    let script = match checked_path(&root, ".agents/skills/pm-studio/canvas/server.mjs")
-        .ok()
-        .filter(|path| path.is_file())
-    {
-        Some(path) => path,
-        None => bundled_canvas()?.join("server.mjs"),
-    };
+    // 本机保存通知只交给随当前程序编译的服务，不从项目读取启动脚本。
+    let script = bundled_canvas()?.join("server.mjs");
     let mut node = Command::new("node");
     node.arg(script)
+        .env("PM_STUDIO_CANVAS_CORE", std::env::current_exe()?)
         .arg("--root")
         .arg(root)
         .args(flags)

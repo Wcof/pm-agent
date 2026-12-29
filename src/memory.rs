@@ -3,10 +3,13 @@
 pub mod correction;
 pub mod decision;
 pub mod experience;
+pub mod local;
+pub mod provenance;
+pub mod retrieval;
 
 pub use correction::{
-    attach_linked_corrections, correction_states, linked_corrections, retro_record,
-    retro_record_linked, retro_state_label, retro_supersede, retro_transition,
+    correction_states, linked_corrections, retro_record, retro_record_linked, retro_state_label,
+    retro_supersede, retro_transition,
 };
 pub use decision::{
     DecisionCard, DecisionCardStatus, DecisionImpactScope, DecisionLevel, DecisionOption,
@@ -68,6 +71,7 @@ pub enum SourceKind {
     ExternalObservation,
     ModelInference,
     ImplementationEvidence,
+    PersonalExcerpt,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, rmcp::schemars::JsonSchema)]
@@ -138,6 +142,9 @@ pub struct ContextBundle {
     pub total: usize,
     pub truncated: bool,
     pub revision: String,
+    pub navigation: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub personal: Option<serde_json::Value>,
 }
 
 /// 把知识格式转换成普通 YAML frontmatter 与 Markdown 正文。
@@ -194,6 +201,13 @@ pub fn records(workspace: &Workspace) -> StudioResult<BTreeMap<String, ContextHi
             let content = workspace.read(&path)?;
             let record = parse_record(&content, &path)?;
             let id = record.id.clone();
+            if id.starts_with("personal-") {
+                return Err(StudioError::new(
+                    "READ_ONLY_SCOPE",
+                    id,
+                    "保留个人候选编号，改用独立项目编号",
+                ));
+            }
             if records
                 .insert(
                     id.clone(),
@@ -215,52 +229,64 @@ pub fn records(workspace: &Workspace) -> StudioResult<BTreeMap<String, ContextHi
             }
         }
     }
-    for (path, content) in workspace.personal_files()? {
-        let id = format!("personal-{}", &digest(path.as_bytes())[..20]);
-        let record = KnowledgeRecord {
-            schema_version: 1,
-            id: id.clone(),
-            title: path.clone(),
-            kind: RecordKind::Source,
-            status: RecordStatus::Proposed,
-            source_refs: Vec::new(),
-            relations: Vec::new(),
-            rationale: String::new(),
-            revisit_when: None,
-            source: Some(SourceMetadata {
-                kind: SourceKind::ProjectDocument,
-                locator: path.clone(),
-                captured_at: "本次文件读取".into(),
-                published_at: None,
-                access_status: AccessStatus::Obtained,
-            }),
-            body: content.clone(),
-            domain: None,
-            assets: Vec::new(),
-            template: None,
-            decision_card: None,
-        };
-        if records
-            .insert(
-                id.clone(),
-                ContextHit {
-                    id: id.clone(),
-                    path,
-                    digest: digest(content.as_bytes()),
-                    score: 0,
-                    record,
-                },
-            )
-            .is_some()
-        {
-            return Err(StudioError::new(
-                "DUPLICATE_ID",
-                id,
-                "个人库 ID 前缀由系统保留",
-            ));
+    Ok(records)
+}
+
+impl KnowledgeRecord {
+    /// 反查影响与正向绑定使用相同的正式依赖。替代与旁引不能成为新版输入。
+    pub(crate) fn dependencies(&self) -> impl Iterator<Item = &String> {
+        self.source_refs
+            .iter()
+            .chain(self.relations.iter().filter_map(|r| {
+                matches!(r.kind, RelationKind::DependsOn | RelationKind::DerivedFrom)
+                    .then_some(&r.target)
+            }))
+    }
+
+    pub(crate) fn superseded(&self) -> bool {
+        self.status == RecordStatus::Superseded
+            || self
+                .decision_card
+                .as_ref()
+                .is_some_and(|c| c.status == DecisionCardStatus::Superseded)
+    }
+}
+
+/// 已被替代的记录即使重新读取后摘要相符，也不能作为现行依据。
+pub(crate) fn current_input(hit: Option<&ContextHit>, expected: &str) -> bool {
+    hit.is_some_and(|h| h.digest == expected && !h.record.superseded())
+}
+
+/// 正式依赖的反向索引。旁引、历史替代关系都不传播失效。
+pub(crate) fn dependents(inventory: &BTreeMap<String, ContextHit>) -> BTreeMap<&str, Vec<&str>> {
+    let mut edges = BTreeMap::<&str, Vec<&str>>::new();
+    for hit in inventory.values() {
+        for id in hit.record.dependencies() {
+            edges.entry(id).or_default().push(&hit.id);
         }
     }
-    Ok(records)
+    edges
+}
+
+/// 基于本次读取计算，不改写原始采纳状态。修正依赖后可以再次使用。
+pub(crate) fn invalidated(inventory: &BTreeMap<String, ContextHit>) -> BTreeSet<&str> {
+    let mut pending: Vec<_> = inventory
+        .values()
+        .filter(|h| h.record.superseded())
+        .map(|h| h.id.as_str())
+        .collect();
+    let mut stale = BTreeSet::new();
+    if !pending.is_empty() {
+        let edges = dependents(inventory);
+        while let Some(id) = pending.pop() {
+            if stale.insert(id)
+                && let Some(children) = edges.get(id)
+            {
+                pending.extend(children);
+            }
+        }
+    }
+    stale
 }
 
 /// 汇总直接来源和传递依赖摘要，任务与产物共用同一依赖边界。
@@ -278,87 +304,25 @@ pub fn dependency_digests(
             StudioError::new("BROKEN_REFERENCE", &id, "补齐所引用的来源和依赖记录")
         })?;
         digests.insert(id, hit.digest.clone());
-        pending.extend(hit.record.source_refs.clone());
-        pending.extend(
-            hit.record
-                .relations
-                .iter()
-                .filter(|relation| {
-                    matches!(
-                        relation.kind,
-                        RelationKind::DependsOn | RelationKind::DerivedFrom
-                    )
-                })
-                .map(|relation| relation.target.clone()),
-        );
+        pending.extend(hit.record.dependencies().cloned());
     }
     Ok(digests)
 }
 
-/// 按标题、内容、ID 与中文双字片段召回，优先返回有效决定。
-pub fn retrieve(
-    workspace: &Workspace,
-    query: &str,
-    limit: usize,
-    budget: usize,
-) -> StudioResult<ContextBundle> {
-    if query.trim().is_empty() || !(1..=100).contains(&limit) || !(256..=200_000).contains(&budget)
-    {
-        return Err(StudioError::new(
-            "INVALID_INPUT",
-            "查询、数量或预算无效",
-            "使用非空查询、1 至 100 条和 256 至 200000 字符预算",
-        ));
-    }
-    let terms = search_terms(query);
-    let mut hits: Vec<ContextHit> = records(workspace)?
-        .into_values()
-        .filter_map(|mut hit| {
-            let content =
-                format!("{} {} {}", hit.id, hit.record.title, hit.record.body).to_lowercase();
-            hit.score = terms
-                .iter()
-                .filter(|term| content.contains(term.as_str()))
-                .count();
-            if hit.score == 0 {
-                None
-            } else {
-                if hit.record.status == RecordStatus::Accepted {
-                    hit.score += 2;
-                }
-                Some(hit)
-            }
+pub use retrieval::retrieve;
+
+// 旧版本和纠正事件可用于核对来历，不能代替当下的用户指令或项目规则。
+fn authorization_basis(record: &KnowledgeRecord) -> bool {
+    record.kind == RecordKind::Source
+        && !retrieval::history(record)
+        && !record.id.starts_with("retro-")
+        && !provenance::protected(record)
+        && record.source.as_ref().is_some_and(|source| {
+            matches!(
+                source.kind,
+                SourceKind::UserStatement | SourceKind::ProjectDocument
+            ) && source.access_status == AccessStatus::Obtained
         })
-        .collect();
-    hits.sort_by(|left, right| {
-        left.path
-            .starts_with("personal:")
-            .cmp(&right.path.starts_with("personal:"))
-            .then(
-                left.record
-                    .status
-                    .eq(&RecordStatus::Superseded)
-                    .cmp(&right.record.status.eq(&RecordStatus::Superseded)),
-            )
-            .then(right.score.cmp(&left.score))
-            .then(left.id.cmp(&right.id))
-    });
-    let total = hits.len();
-    hits.truncate(limit);
-    let mut remaining = budget;
-    let mut truncated = total > limit;
-    for hit in &mut hits {
-        let body: String = hit.record.body.chars().take(remaining).collect();
-        truncated |= body.chars().count() < hit.record.body.chars().count();
-        remaining -= body.chars().count();
-        hit.record.body = body;
-    }
-    Ok(ContextBundle {
-        hits,
-        total,
-        truncated,
-        revision: workspace.snapshot()?.revision,
-    })
 }
 
 /// 知识变更在写入前核对引用与决定依据，并维护替代记录的状态。
@@ -581,7 +545,8 @@ fn prepare_records_with_guards(
     };
     let mut locator_entries: BTreeMap<(String, String), Vec<(String, String)>> = BTreeMap::new();
     for (id, hit) in &inventory {
-        if is_locator_dedup_target(&hit.record)
+        if !id.starts_with("source-version-")
+            && is_locator_dedup_target(&hit.record)
             && let Some(source) = &hit.record.source
         {
             locator_entries
@@ -601,69 +566,78 @@ fn prepare_records_with_guards(
         .collect();
     for record in proposed {
         validate_id(&record.id)?;
+        if record.id.starts_with("source-version-") {
+            return Err(StudioError::new(
+                "READ_ONLY_SCOPE",
+                &record.id,
+                "历史依据由来源更新时自动留存，请修改当前来源",
+            ));
+        }
         if let Some(source) = record.source.as_ref()
-            && source.access_status == AccessStatus::Obtained
+            && is_locator_dedup_target(&record)
         {
-            if is_locator_dedup_target(&record) {
-                let key = (
-                    format!("{:?}", source.kind),
-                    source.locator.trim().to_owned(),
-                );
-                let unchanged_existing = inventory.get(&record.id).is_some_and(|prev| {
-                    prev.record.body == record.body
-                        && prev
-                            .record
-                            .source
-                            .as_ref()
-                            .map(|s| (s.kind, s.locator.trim()))
-                            == Some((source.kind, source.locator.trim()))
-                });
-                if !unchanged_existing
-                    && let Some(owners) = locator_entries.get(&key)
-                    && owners.iter().any(|(owner_id, owner_body)| {
-                        owner_id != &record.id && owner_body == &record.body
-                    })
-                {
-                    return Err(StudioError::new(
-                        "DUPLICATE_SOURCE_LOCATOR",
-                        source.locator.clone(),
-                        "同一来源定位与内容已存在；重读不重复入库，内容更新须保留旧版依据",
-                    ));
-                }
-                let entries = locator_entries.entry(key).or_default();
-                if let Some(slot) = entries.iter_mut().find(|(id, _)| id == &record.id) {
-                    slot.1 = record.body.clone();
-                } else {
-                    entries.push((record.id.clone(), record.body.clone()));
-                }
-            }
-            if let Some(previous) = inventory.get(&record.id)
-                && previous.record.kind == RecordKind::Source
-                && previous.record.body != record.body
+            let key = (
+                format!("{:?}", source.kind),
+                source.locator.trim().to_owned(),
+            );
+            let unchanged_existing = inventory.get(&record.id).is_some_and(|prev| {
+                prev.record.body == record.body
+                    && prev
+                        .record
+                        .source
+                        .as_ref()
+                        .map(|s| (s.kind, s.locator.trim()))
+                        == Some((source.kind, source.locator.trim()))
+            });
+            if !unchanged_existing
+                && let Some(owners) = locator_entries.get(&key)
+                && owners.iter().any(|(owner_id, owner_body)| {
+                    owner_id != &record.id && owner_body == &record.body
+                })
             {
-                let archive_id = format!(
-                    "source-version-{}",
-                    &digest(format!("{}\n{}", record.id, previous.record.body).as_bytes())[..12]
-                );
-                if !inventory.contains_key(&archive_id) {
-                    let mut archive = previous.record.clone();
-                    archive.id = archive_id.clone();
-                    archive.title = format!("历史依据：{}", previous.record.title);
-                    archive.kind = RecordKind::Source;
-                    archive.status = RecordStatus::Accepted;
-                    archive.source_refs = vec![record.id.clone()];
-                    archive.relations = vec![
-                        Relation {
-                            kind: RelationKind::DerivedFrom,
-                            target: record.id.clone(),
-                        },
-                        Relation {
-                            kind: RelationKind::References,
-                            target: record.id.clone(),
-                        },
-                    ];
-                    proposed_extra.push(archive);
-                }
+                return Err(StudioError::new(
+                    "DUPLICATE_SOURCE_LOCATOR",
+                    source.locator.clone(),
+                    "同一来源定位与内容已存在；重读不重复入库，内容更新须保留旧版依据",
+                ));
+            }
+            let entries = locator_entries.entry(key).or_default();
+            if let Some(slot) = entries.iter_mut().find(|(id, _)| id == &record.id) {
+                slot.1 = record.body.clone();
+            } else {
+                entries.push((record.id.clone(), record.body.clone()));
+            }
+        }
+        if let Some(previous) = inventory.get(&record.id)
+            && previous.record.kind == RecordKind::Source
+            && record.kind == RecordKind::Source
+            && !record.id.starts_with("retro-")
+            && (previous.record.body != record.body
+                || serde_json::to_value(&previous.record.source)?
+                    != serde_json::to_value(&record.source)?)
+        {
+            let archive_id = format!("source-version-{}", &previous.digest[..24]);
+            if !inventory.contains_key(&archive_id) {
+                let mut archive = previous.record.clone();
+                archive.id = archive_id.clone();
+                archive.title = format!("历史依据：{}", previous.record.title);
+                archive.kind = RecordKind::Source;
+                archive.status = RecordStatus::Accepted;
+                // 版本原件不是新的待决事项，不能复制人类作答或应用状态到活动卡片。
+                archive.decision_card = None;
+                archive.template = None;
+                archive.source_refs = vec![record.id.clone()];
+                archive.relations = vec![
+                    Relation {
+                        kind: RelationKind::DerivedFrom,
+                        target: record.id.clone(),
+                    },
+                    Relation {
+                        kind: RelationKind::References,
+                        target: record.id.clone(),
+                    },
+                ];
+                proposed_extra.push(archive);
             }
         }
         validate_record_assets(&record, &workspace.data_path("sources/assets"))?;
@@ -673,6 +647,18 @@ fn prepare_records_with_guards(
             inventory.get(&record.id).map(|hit| &hit.record),
             enforce_upsert_guards,
         )?;
+        if enforce_upsert_guards
+            && (provenance::protected(&record)
+                || inventory
+                    .get(&record.id)
+                    .is_some_and(|h| provenance::protected(&h.record)))
+        {
+            return Err(StudioError::new(
+                "PERSONAL_ADOPTION_REQUIRED",
+                &record.id,
+                "由本机授权入口核对原文后采纳",
+            ));
+        }
         if record.id.starts_with("personal-") {
             return Err(StudioError::new(
                 "READ_ONLY_SCOPE",
@@ -797,10 +783,7 @@ fn prepare_records_with_guards(
                         "未获得的材料只能记录为访问限制",
                     ));
                 }
-                has_decision_basis |= matches!(
-                    source.kind,
-                    SourceKind::UserStatement | SourceKind::ProjectDocument
-                );
+                has_decision_basis |= authorization_basis(target);
             }
         }
         if record.kind == RecordKind::Decision
@@ -869,20 +852,45 @@ fn prepare_records_with_guards(
             RecordKind::Decision => "decisions",
             _ => "knowledge",
         };
-        let path = workspace.data_path(&format!("{folder}/{}.md", record.id));
-        if let Some(existing) = inventory.get(&record.id)
-            && existing.path != path
-        {
-            return Err(StudioError::new(
-                "RECORD_KIND_CONFLICT",
-                record.id,
-                "保留记录类别或创建新 ID",
-            ));
-        }
+        let path = match inventory.get(&record.id) {
+            Some(existing)
+                if existing.record.kind == record.kind
+                    && existing
+                        .path
+                        .starts_with(&workspace.data_path(&format!("{folder}/"))) =>
+            {
+                existing.path.clone()
+            }
+            Some(_) => {
+                return Err(StudioError::new(
+                    "RECORD_KIND_CONFLICT",
+                    record.id,
+                    "保留记录类别或创建新 ID",
+                ));
+            }
+            None => {
+                let path = workspace.data_path(&format!("{folder}/{}.md", record.id));
+                if workspace.exists(&path)? {
+                    return Err(StudioError::new(
+                        "RECORD_PATH_CONFLICT",
+                        path,
+                        "原文件登记了其他编号，请改用空闲位置",
+                    ));
+                }
+                path
+            }
+        };
         changes.insert(path, serialize_record(&record)?);
     }
     for archive in proposed_extra {
         let path = workspace.data_path(&format!("sources/{}.md", archive.id));
+        if workspace.exists(&path)? || changes.contains_key(&path) {
+            return Err(StudioError::new(
+                "RECORD_PATH_CONFLICT",
+                archive.id,
+                "历史来源位置已占用，核对原件后再更新",
+            ));
+        }
         changes.insert(path, serialize_record(&archive)?);
     }
     Ok(changes
@@ -919,6 +927,7 @@ pub fn health(workspace: &Workspace) -> StudioResult<serde_json::Value> {
     }
     let inventory = records(workspace)?;
     let mut findings = Vec::new();
+    let stale = invalidated(&inventory);
     for hit in inventory.values() {
         for reference in hit
             .record
@@ -926,10 +935,18 @@ pub fn health(workspace: &Workspace) -> StudioResult<serde_json::Value> {
             .iter()
             .chain(hit.record.relations.iter().map(|relation| &relation.target))
         {
-            match inventory.get(reference) {
-                None => findings.push(serde_json::json!({"code":"BROKEN_REFERENCE","record":hit.id,"target":reference})),
-                Some(target) if target.record.status == RecordStatus::Superseded => findings.push(serde_json::json!({"code":"SUPERSEDED_REFERENCE","record":hit.id,"target":reference})),
-                Some(_) => {},
+            if !inventory.contains_key(reference) {
+                findings.push(serde_json::json!({"code":"BROKEN_REFERENCE","record":hit.id,"target":reference}));
+            }
+        }
+        if !hit.record.superseded() && stale.contains(hit.id.as_str()) {
+            for reference in hit
+                .record
+                .dependencies()
+                .filter(|r| stale.contains(r.as_str()))
+                .collect::<BTreeSet<_>>()
+            {
+                findings.push(serde_json::json!({"code":"SUPERSEDED_REFERENCE","record":hit.id,"target":reference}));
             }
         }
         if hit.record.source_refs.is_empty() && hit.record.kind != RecordKind::Source {
@@ -945,7 +962,7 @@ pub fn health(workspace: &Workspace) -> StudioResult<serde_json::Value> {
         }
     }
     Ok(
-        serde_json::json!({"record_count":inventory.len(),"findings":findings,"revision":workspace.snapshot()?.revision}),
+        serde_json::json!({"record_count":inventory.len(),"findings":findings,"revision":workspace.snapshot()?.revision,"handoff":local::handoff(workspace)}),
     )
 }
 

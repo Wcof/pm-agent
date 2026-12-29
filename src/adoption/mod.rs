@@ -49,6 +49,9 @@ pub struct ProjectAdoptScanInput {
     pub max_pages: Option<usize>,
     #[serde(default)]
     pub max_files: Option<usize>,
+    /// check_drift 的可选定向复核文件。省略时按纳管扫描范围比较。
+    #[serde(default)]
+    pub files: Option<Vec<String>>,
 }
 
 fn default_schema_version() -> u32 {
@@ -288,10 +291,8 @@ pub(crate) fn resolve_source_root(
         resolve_external_source(source)?
     } else if let Some(relative) = relative {
         checked_path(&workspace, relative)?.canonicalize()?
-    } else if let Some(record) = read_record(&workspace)
-        && Path::new(&record.source_root).is_dir()
-    {
-        PathBuf::from(&record.source_root).canonicalize()?
+    } else if let Some(record) = read_record(&workspace) {
+        resolve_external_source(&record.source_root)?
     } else {
         workspace.clone()
     };
@@ -357,6 +358,13 @@ fn bind(root: &Path, input: &ProjectAdoptScanInput) -> StudioResult<Value> {
     let now = utc_now();
     let mut record = AdoptionRecord::new(&source_text, same_directory, &outcome, &now);
     if let Some(previous) = previous {
+        // 顶层返回本次扫描结果，已收编画布的对账基线只在收编成功后推进。
+        if previous.stage == "baseline_ingested" || !previous.ingested_boards.is_empty() {
+            record.source_digest = previous.source_digest;
+            record.file_fingerprints = previous.file_fingerprints;
+            record.summary = previous.summary;
+            record.external_dep_warnings = previous.external_dep_warnings;
+        }
         record.stage = previous.stage;
         record.bound_at = previous.bound_at;
         record.canvas_dir = previous.canvas_dir;
@@ -383,7 +391,9 @@ fn check_drift(workspace: &Workspace, input: &ProjectAdoptScanInput) -> StudioRe
                     "action": "check_drift",
                     "source_root": record.source_root,
                     "source_exists": false,
-                    "source_drifted": false,
+                    "source_drifted": null,
+                    "coverage": "unknown",
+                    "unknown": ["source_root_missing"],
                     "changed": [],
                     "added": [],
                     "removed": [],
@@ -399,40 +409,134 @@ fn check_drift(workspace: &Workspace, input: &ProjectAdoptScanInput) -> StudioRe
         .map(|record| record.same_directory)
         .unwrap_or(false);
     let skip = skip_top_for(workspace.root(), same_directory);
-    let files = scan::collect_files(&source, 2000, &skip);
+    let mut files = if input.files.is_some() {
+        scan::Walk::default()
+    } else {
+        scan::collect_files(&source, 2000, &skip)
+    };
+    let mut missing = Vec::new();
+    let requested = if let Some(requested) = input.files.as_deref() {
+        if requested.is_empty() || requested.len() > 128 {
+            return Err(StudioError::new(
+                "INVALID_INPUT",
+                "定向复核文件数量不正确",
+                "传 1 至 128 个源文件",
+            ));
+        }
+        let mut normalized = std::collections::BTreeSet::new();
+        for file in requested {
+            let candidate = file.trim().replace('\\', "/");
+            if candidate.is_empty()
+                || candidate.starts_with('/')
+                || candidate
+                    .split('/')
+                    .any(|part| part == ".." || part.is_empty())
+            {
+                return Err(StudioError::new(
+                    "PATH_REJECTED",
+                    file,
+                    "files 只能列源目录内的普通相对文件路径",
+                ));
+            }
+            normalized.insert(candidate);
+        }
+        for name in &normalized {
+            let path = checked_path(&source, name)?;
+            if path.is_file() {
+                files.files.push(name.clone());
+            } else if !record
+                .as_ref()
+                .is_some_and(|r| r.file_fingerprints.contains_key(name))
+            {
+                missing.push(name.clone());
+            }
+        }
+        // 对明确点名的文件，目录扫描的全局上限不应扩大成未知范围。
+        files.truncated = false;
+        Some(normalized)
+    } else {
+        None
+    };
     let (digest, fingerprints) = scan::compute_source_digest(&source, &files.files);
-    let stored = record
+    let mut unreadable = files
+        .files
+        .iter()
+        .filter(|path| !fingerprints.contains_key(*path))
+        .cloned()
+        .collect::<Vec<_>>();
+    unreadable.extend(missing);
+    let opaque_large = fingerprints
+        .iter()
+        .filter(|(_, fingerprint)| fingerprint.starts_with("len:"))
+        .map(|(path, _)| format!("large_file_content_not_hashed:{path}"))
+        .collect::<Vec<_>>();
+    let mut stored = record
         .as_ref()
         .map(|record| record.file_fingerprints.clone())
         .unwrap_or_default();
+    if let Some(requested) = &requested {
+        stored.retain(|path, _| requested.contains(path));
+    }
     let mut changed = Vec::new();
     let mut added = Vec::new();
     let mut removed = Vec::new();
     for (path, fingerprint) in &fingerprints {
         match stored.get(path) {
             Some(old) if old != fingerprint => changed.push(path.clone()),
+            None if record
+                .as_ref()
+                .is_some_and(|r| r.summary.files_truncated || r.summary.files_scanned > 2000) =>
+            {
+                unreadable.push(format!("no_baseline:{path}"))
+            }
             None if record.is_some() => added.push(path.clone()),
             None => {}
             _ => {}
         }
     }
     for path in stored.keys() {
-        if !fingerprints.contains_key(path) {
+        if !files.truncated && !unreadable.contains(path) && !fingerprints.contains_key(path) {
             removed.push(path.clone());
         }
     }
     let drifted = !changed.is_empty() || !added.is_empty() || !removed.is_empty();
+    if requested.is_none()
+        && record
+            .as_ref()
+            .is_some_and(|r| r.summary.files_truncated || r.summary.files_scanned > 2000)
+    {
+        files.truncated = true;
+    }
+    let coverage = if !unreadable.is_empty() {
+        "unknown"
+    } else if files.truncated || !opaque_large.is_empty() {
+        "incomplete"
+    } else {
+        "complete"
+    };
+    let unknown = if !unreadable.is_empty() {
+        unreadable
+    } else if files.truncated {
+        vec!["scan_truncated_or_depth_limited".into()]
+    } else if !opaque_large.is_empty() {
+        opaque_large
+    } else {
+        Vec::new()
+    };
     Ok(json!({
         "action": "check_drift",
         "source_root": source.to_string_lossy(),
         "source_exists": true,
-        "source_drifted": drifted,
+        "source_drifted": if coverage == "complete" { json!(drifted) } else { Value::Null },
+        "coverage": coverage,
+        "unknown": unknown,
         "changed": changed,
         "added": added,
         "removed": removed,
         "source_digest": digest,
         "stored_digest": record.as_ref().map(|record| record.source_digest.clone()),
         "files_compared": fingerprints.len(),
+        "files_truncated": files.truncated,
         "adoption": record.is_some(),
     }))
 }

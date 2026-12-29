@@ -98,6 +98,13 @@ pub fn parse_review_issues(text: &str) -> Vec<ReviewIssue> {
 
 pub fn validate_review_report_for(text: &str, run_id: &str, round: Option<u32>) -> Vec<String> {
     let mut issues = validate_review_report_text(text);
+    if meta_value(text, "task_id")
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .is_none()
+    {
+        issues.push("缺少 task_id".into());
+    }
     match meta_value(text, "run_id") {
         None => issues.push("缺少 run_id".into()),
         Some(value) if value != run_id => {

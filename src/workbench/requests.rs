@@ -2,12 +2,21 @@
 //!
 //! 与 design_requests 的 canvas 队列透明桥接；本文件同时提供 doc_edit 复用的 PID 文件锁。
 
+mod lease;
+mod operations;
+mod scope;
 use super::workbench_dir;
 use crate::{
     contracts::{StudioError, StudioResult, digest, validate_id},
     design::{self, DesignRequestsInput},
 };
+pub use lease::renew_doc_lease_by_run;
+pub(crate) use lease::{guard_doc_edit, guard_doc_replacements};
 use rmcp::schemars;
+use scope::{
+    canvas_project_root, checked_project_root, is_initialized, normalize_root, select_store,
+    validate_project_config,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -19,6 +28,7 @@ use std::{
 
 pub const REQUEST_LEASE_MS: u64 = 300_000;
 const MAX_REQUESTS: usize = 200;
+const MAX_QUEUE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PROMPT_CHARS: usize = 4000;
 const MAX_SNIPPET_BYTES: usize = 2048;
 const LOCK_WAIT_MS: u64 = 2000;
@@ -29,7 +39,7 @@ pub struct WorkbenchRequestsInput {
     /// list | create | claim | renew | release | force_release | complete | reject | cancel
     #[serde(default)]
     pub action: Option<String>,
-    /// project | personal | all（默认 project；未初始化项目时自动回退 personal）
+    /// 仅省略 scope 且未指定项目根时允许回退 personal。
     #[serde(default)]
     pub scope: Option<String>,
     /// workbench | project | doc | canvas
@@ -62,6 +72,12 @@ pub struct WorkbenchRequestsInput {
     /// 可选：首页向指定项目派单时显式给出项目根目录
     #[serde(default)]
     pub project_root: Option<String>,
+    /// 受管调用必须与显式 project_root 一起使用，核对已选项目的配置编号。
+    #[serde(default)]
+    pub expected_project_id: Option<String>,
+    /// 可选：仅 create 的幂等操作号；同号同内容返回原派单，同号异内容 OPERATION_CONFLICT
+    #[serde(default)]
+    pub operation_id: Option<String>,
 }
 
 fn now_ms() -> u64 {
@@ -99,6 +115,9 @@ fn fresh_id(state: &Value) -> String {
         if !state["requests"]
             .as_array()
             .is_some_and(|items| items.iter().any(|item| item["id"] == id))
+            && !state["operations"]
+                .as_array()
+                .is_some_and(|ops| ops.iter().any(|op| op["request_id"] == id))
         {
             return id;
         }
@@ -197,7 +216,7 @@ pub(crate) fn acquire_lock(lock_path: &Path) -> StudioResult<FileLock> {
     }
 }
 
-enum Store {
+pub(super) enum Store {
     Project(PathBuf),
     Personal(PathBuf),
 }
@@ -214,83 +233,19 @@ impl Store {
         value.set_extension("lock");
         value
     }
-    fn root_string(&self) -> Option<String> {
+    fn project(&self) -> Option<&Path> {
         match self {
-            Store::Project(root) => Some(root.display().to_string()),
+            Store::Project(root) => Some(root),
             Store::Personal(_) => None,
         }
     }
 }
 
-fn is_initialized(root: &Path) -> bool {
-    root.join(".pm-studio/project.json").is_file()
-}
-
-fn normalize_root(root: &Path) -> PathBuf {
-    root.canonicalize().unwrap_or_else(|_| root.to_path_buf())
-}
-
-fn select_store(root: &Path, input: &WorkbenchRequestsInput) -> StudioResult<Store> {
-    let requested = input.scope.as_deref().unwrap_or("project");
-    if let Some(hint) = input.project_root.as_deref() {
-        let path = PathBuf::from(hint);
-        if !path.is_absolute() || hint.contains('\0') {
-            return Err(StudioError::new(
-                "PATH_REJECTED",
-                hint,
-                "project_root 使用绝对路径",
-            ));
-        }
-        let canonical = path.canonicalize()?;
-        if !is_initialized(&canonical) {
-            return Err(StudioError::new(
-                "PATH_REJECTED",
-                hint,
-                "project_root 不是已初始化 PM Studio 的项目",
-            ));
-        }
-        return Ok(Store::Project(canonical));
-    }
-    if requested == "personal" {
-        return Ok(Store::Personal(workbench_dir()?));
-    }
-    if requested == "all" {
-        return Err(StudioError::new(
-            "INVALID_INPUT",
-            "scope=all 只能用于 list",
-            "改用 project 或 personal",
-        ));
-    }
-    if requested != "project" && requested != "personal" {
-        return Err(StudioError::new(
-            "INVALID_INPUT",
-            "未知 scope",
-            "scope 使用 project、personal 或 all",
-        ));
-    }
-    let canonical = normalize_root(root);
-    if is_initialized(&canonical) {
-        Ok(Store::Project(canonical))
-    } else if input.scope.is_none() || input.scope.as_deref() == Some("project") {
-        // 当前目录未初始化项目时，默认自动回退个人级派单队列。
-        Ok(Store::Personal(workbench_dir()?))
-    } else {
-        Ok(Store::Personal(workbench_dir()?))
-    }
-}
-
-fn load_state(file: &Path) -> StudioResult<Value> {
+fn load_state(file: &Path, project: Option<&Path>) -> StudioResult<Value> {
     if !file.is_file() {
         return Ok(json!({"schema_version": 1, "requests": []}));
     }
-    let bytes = fs::read(file)?;
-    if bytes.len() > 4 * 1024 * 1024 {
-        return Err(StudioError::new(
-            "SIZE_LIMIT",
-            "requests.json 超过 4 MiB",
-            "清理旧派单",
-        ));
-    }
+    let bytes = crate::storage::read_limit(file, MAX_QUEUE_BYTES as u64)?;
     let value: Value = serde_json::from_slice(&bytes).map_err(|_| {
         StudioError::new(
             "INVALID_INPUT",
@@ -305,10 +260,35 @@ fn load_state(file: &Path) -> StudioResult<Value> {
             "从备份恢复派单文件",
         ));
     }
+    scope::check_binding(project, &value)?;
+    if value.get("operations").is_some()
+        || value["requests"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|r| r.get("operation_id").is_some()))
+    {
+        operations::check_log(&value)?;
+    }
     Ok(value)
 }
 
+/// 只过滤展示副本，写入时仍保留异地历史及对应回执。
+fn load_listing(store: &Store) -> StudioResult<Value> {
+    let mut state = load_state(&store.file(), store.project())?;
+    if let Some(rows) = state["requests"].as_array_mut() {
+        rows.retain(|item| scope::check_origin(store.project(), item).is_ok());
+    }
+    Ok(state)
+}
+
 fn write_state(file: &Path, state: &Value) -> StudioResult<()> {
+    let bytes = serde_json::to_vec_pretty(state)?;
+    if bytes.len() > MAX_QUEUE_BYTES {
+        return Err(StudioError::new(
+            "SIZE_LIMIT",
+            "派单队列将超过 4 MiB，原记录已保留",
+            "缩小本次内容或核对历史记录后再处理",
+        ));
+    }
     if let Some(parent) = file.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -316,7 +296,6 @@ fn write_state(file: &Path, state: &Value) -> StudioResult<()> {
         ".requests-write-{}",
         &digest(format!("{}:{}", std::process::id(), now_ms()).as_bytes())[..16]
     ));
-    let bytes = serde_json::to_vec_pretty(state)?;
     let result = (|| -> std::io::Result<()> {
         let mut handle = fs::File::create(&temporary)?;
         handle.write_all(&bytes)?;
@@ -423,15 +402,14 @@ fn new_request(
         ));
     }
     let kind = input.kind.as_deref().unwrap_or("workbench");
-    validate_kind(kind)?;
     let now = now_ms();
     let id = fresh_id(state);
-    Ok(json!({
+    let mut request = json!({
         "id": id,
         "kind": kind,
         "status": "pending",
         "prompt": prompt,
-        "project_root": store.root_string(),
+        "project_root": store.project(),
         "source_plugin": input.source_plugin,
         "target": clean_target(input.target.clone()),
         "created_by": "human",
@@ -443,7 +421,11 @@ fn new_request(
         "group_id": null,
         "note": null,
         "reason": null,
-    }))
+    });
+    if let Some(operation_id) = input.operation_id.as_deref() {
+        request["operation_id"] = json!(operation_id);
+    }
+    Ok(request)
 }
 
 fn counts(state: &Value) -> Value {
@@ -465,10 +447,10 @@ fn counts(state: &Value) -> Value {
     json!({"pending": pending, "claimed": claimed, "done": done, "rejected": rejected, "cancelled": cancelled})
 }
 
-fn prune(state: &mut Value) {
-    let Some(items) = state["requests"].as_array_mut() else {
-        return;
-    };
+fn prune(state: &mut Value) -> StudioResult<()> {
+    let items = state["requests"]
+        .as_array_mut()
+        .expect("load_state validates requests");
     while items.len() > MAX_REQUESTS {
         if let Some(index) = items
             .iter()
@@ -476,9 +458,14 @@ fn prune(state: &mut Value) {
         {
             items.remove(index);
         } else {
-            break;
+            return Err(StudioError::new(
+                "SIZE_LIMIT",
+                "活跃派单已达 200 条，不能继续创建",
+                "先处理现有派单，保留原操作号",
+            ));
         }
     }
+    Ok(())
 }
 
 fn scoped_doc_section(root: &Path, file: &str, anchor: &str) -> Option<(String, String)> {
@@ -540,12 +527,7 @@ fn inline_handoff_content(root: &Path, request: &Value) -> Option<(String, bool)
     {
         return None;
     }
-    let base = request["project_root"]
-        .as_str()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| normalize_root(root));
-    let base = base.canonicalize().ok()?;
-    let target = crate::workspace::checked_path(&base, relative).ok()?;
+    let target = crate::workspace::checked_path(root, relative).ok()?;
     let metadata = fs::symlink_metadata(&target).ok()?;
     if metadata.file_type().is_symlink()
         || !metadata.file_type().is_file()
@@ -554,7 +536,7 @@ fn inline_handoff_content(root: &Path, request: &Value) -> Option<(String, bool)
         return None;
     }
     let canonical = target.canonicalize().ok()?;
-    if !canonical.starts_with(&base) {
+    if !canonical.starts_with(root) {
         return None;
     }
     let bytes = fs::read(&target).ok()?;
@@ -826,25 +808,34 @@ pub fn handle(root: &Path, input: &WorkbenchRequestsInput) -> StudioResult<Value
     if let Some(group_id) = input.group_id.as_deref() {
         validate_id(group_id)?;
     }
+    scope::validate_input(input)?;
+    operations::validate(input)?;
 
-    if input.kind.as_deref() == Some("canvas") && !matches!(action, "list" | "create") {
-        return canvas_bridge(root, input);
-    }
-
-    if action == "list" && (input.scope.as_deref() == Some("all") || input.kind.is_none()) {
-        // scope=all 汇总两个作用域；普通 list 也可在 project 中看到画布队列的只读投影。
+    if input.scope.as_deref() == Some("all") && action != "list" {
+        return Err(StudioError::new(
+            "INVALID_INPUT",
+            "scope=all 只能用于 list",
+            "改用 project 或 personal 后写入",
+        ));
     }
 
     let mut stores = Vec::new();
     if input.scope.as_deref() == Some("all") {
-        let canonical = normalize_root(root);
-        if is_initialized(&canonical) {
+        let canonical = match input.project_root.as_deref() {
+            Some(hint) => checked_project_root(hint, None)?,
+            None => normalize_root(root),
+        };
+        let has_project = input.project_root.is_some() || is_initialized(&canonical);
+        if has_project {
+            if input.project_root.is_none() {
+                validate_project_config(&canonical, None)?;
+            }
             stores.push(Store::Project(canonical.clone()));
         }
         stores.push(Store::Personal(workbench_dir()?));
         let mut all = Vec::new();
         for store in &stores {
-            let state = load_state(&store.file())?;
+            let state = load_listing(store)?;
             let scope = match store {
                 Store::Project(_) => "project",
                 Store::Personal(_) => "personal",
@@ -854,27 +845,43 @@ pub fn handle(root: &Path, input: &WorkbenchRequestsInput) -> StudioResult<Value
                 scope,
             ));
         }
-        if input.kind.is_none() || input.kind.as_deref() == Some("canvas") {
-            let canonical = normalize_root(root);
-            if is_initialized(&canonical) {
-                let mut canvas = canvas_requests(&canonical);
-                canvas.retain(|item| {
-                    input
-                        .status
-                        .as_deref()
-                        .is_none_or(|status| status_of(item) == status)
-                });
-                all.extend(canvas);
-            }
+        if has_project && (input.kind.is_none() || input.kind.as_deref() == Some("canvas")) {
+            let mut canvas = canvas_requests(&canonical);
+            canvas.retain(|item| {
+                input
+                    .status
+                    .as_deref()
+                    .is_none_or(|status| status_of(item) == status)
+            });
+            all.extend(canvas);
         }
         all.sort_by_key(|item| std::cmp::Reverse(item["created_at"].as_u64().unwrap_or(0)));
         return Ok(json!({"requests": all, "scope": "all"}));
     }
 
     let store = select_store(root, input)?;
+    if input.kind.as_deref() == Some("canvas") && action != "list" {
+        return canvas_bridge(canvas_project_root(&store)?, input);
+    }
     let file = store.file();
     let lock = acquire_lock(&store.lock())?;
-    let mut state = load_state(&file)?;
+    let mut state = if action == "list" {
+        load_listing(&store)?
+    } else {
+        load_state(&file, store.project())?
+    };
+    if let Some(expected) = &input.expected_project_id
+        && action != "list"
+    {
+        state["project_id"] = json!(expected);
+        scope::check_binding(store.project(), &state)?;
+    }
+    if !matches!(action, "claim" | "create" | "list" | "renewByRun") {
+        let id = require_id(input)?;
+        if let Some(index) = find_index(&state, id) {
+            scope::check_origin(store.project(), &state["requests"][index])?;
+        }
+    }
     let result = (|| -> StudioResult<Value> {
         match action {
             "list" => {
@@ -887,10 +894,10 @@ pub fn handle(root: &Path, input: &WorkbenchRequestsInput) -> StudioResult<Value
                         Store::Personal(_) => "personal",
                     },
                 );
-                if matches!(store, Store::Project(_))
+                if let Store::Project(project_root) = &store
                     && (input.kind.is_none() || input.kind.as_deref() == Some("canvas"))
                 {
-                    let mut canvas = canvas_requests(&normalize_root(root));
+                    let mut canvas = canvas_requests(project_root);
                     canvas.retain(|item| {
                         input
                             .status
@@ -905,15 +912,34 @@ pub fn handle(root: &Path, input: &WorkbenchRequestsInput) -> StudioResult<Value
                 Ok(json!({"requests": items, "counts": counts(&state)}))
             }
             "create" => {
-                if input.kind.as_deref() == Some("canvas") {
-                    return canvas_bridge(root, input);
+                let operation = input
+                    .operation_id
+                    .as_deref()
+                    .map(|id| (id, operations::fingerprint(input)));
+                if let Some((id, fingerprint)) = &operation {
+                    if let Some(replayed) = operations::replay(&state, id, fingerprint)? {
+                        scope::check_origin(store.project(), &replayed["request"])?;
+                        return Ok(replayed);
+                    }
+                    operations::ensure_capacity(&state, id)?;
                 }
                 let request = new_request(&state, root, input, &store)?;
                 state["requests"]
                     .as_array_mut()
                     .unwrap()
                     .push(request.clone());
-                prune(&mut state);
+                prune(&mut state)?;
+                if let Some((id, fingerprint)) = &operation {
+                    operations::remember(
+                        &mut state,
+                        id,
+                        fingerprint,
+                        request["id"].as_str().unwrap_or(""),
+                        now_ms(),
+                    );
+                    write_state(&file, &state)?;
+                    return Ok(json!({"request": request, "replayed": false}));
+                }
                 write_state(&file, &state)?;
                 Ok(json!({"request": request}))
             }
@@ -945,7 +971,7 @@ pub fn handle(root: &Path, input: &WorkbenchRequestsInput) -> StudioResult<Value
                     ));
                 }
                 let lease = item["lease_expires_at"].as_u64().unwrap_or(0);
-                let expired = status == "claimed" && now > lease;
+                let expired = status == "claimed" && now >= lease;
                 if status == "claimed" && !expired && item["run_id"].as_str() != Some(run_id) {
                     return Err(StudioError::new(
                         "REQUEST_ALREADY_CLAIMED",
@@ -953,25 +979,25 @@ pub fn handle(root: &Path, input: &WorkbenchRequestsInput) -> StudioResult<Value
                         "等待租约到期或联系认领者释放",
                     ));
                 }
+                scope::check_origin(store.project(), item)?;
+                lease::transfer(item, Some(run_id))?;
                 item["status"] = json!("claimed");
                 item["claimed_by"] = json!(actor.chars().take(80).collect::<String>());
                 item["actor"] = json!(actor.chars().take(80).collect::<String>());
-                item["run_id"] = json!(run_id);
                 item["lease_expires_at"] = json!(now + REQUEST_LEASE_MS);
                 item["updated_at"] = json!(now);
                 state["requests"][index] = item.clone();
                 write_state(&file, &state)?;
                 let request = state["requests"][index].clone();
                 let mut out = json!({"request": claim_view(&request, &state)});
+                let Store::Project(base) = &store else {
+                    return Ok(out);
+                };
                 if request["kind"].as_str() == Some("doc") {
                     let file_rel = request["target"]["file"].as_str().unwrap_or("");
                     let anchor = request["target"]["anchor"].as_str().unwrap_or("");
                     if !file_rel.is_empty() && !anchor.is_empty() {
-                        let base = request["project_root"]
-                            .as_str()
-                            .map(PathBuf::from)
-                            .unwrap_or_else(|| normalize_root(root));
-                        match scoped_doc_section(&base, file_rel, anchor) {
+                        match scoped_doc_section(base, file_rel, anchor) {
                             Some((content, current_digest)) => {
                                 let stale = request["target"]["digest"]
                                     .as_str()
@@ -988,7 +1014,7 @@ pub fn handle(root: &Path, input: &WorkbenchRequestsInput) -> StudioResult<Value
                         }
                     }
                 }
-                if let Some((content, truncated)) = inline_handoff_content(root, &request) {
+                if let Some((content, truncated)) = inline_handoff_content(base, &request) {
                     out["handoff_content"] = json!(content);
                     out["handoff_truncated"] = json!(truncated);
                 }
@@ -1006,10 +1032,7 @@ pub fn handle(root: &Path, input: &WorkbenchRequestsInput) -> StudioResult<Value
                 if status == "cancelled" {
                     return Err(StudioError::new("REQUEST_CANCELLED", id, "派单已被取消"));
                 }
-                if !(status == "claimed"
-                    && item["run_id"].as_str() == Some(run_id)
-                    && now <= item["lease_expires_at"].as_u64().unwrap_or(0))
-                {
+                if !lease::owned(item, run_id, now) {
                     return Err(StudioError::new(
                         "REQUEST_NOT_OWNED",
                         "只有当前认领者可以续租",
@@ -1024,18 +1047,8 @@ pub fn handle(root: &Path, input: &WorkbenchRequestsInput) -> StudioResult<Value
             }
             "renewByRun" => {
                 let run_id = require_run(input)?;
-                let now = now_ms();
-                let mut count = 0u64;
-                let mut requests = state["requests"].as_array().cloned().unwrap_or_default();
-                for item in &mut requests {
-                    if status_of(item) == "claimed" && item["run_id"].as_str() == Some(run_id) {
-                        item["lease_expires_at"] = json!(now + REQUEST_LEASE_MS);
-                        item["updated_at"] = json!(now);
-                        count += 1;
-                    }
-                }
+                let count = lease::renew(&mut state, run_id, false, store.project())?;
                 if count > 0 {
-                    state["requests"] = json!(requests);
                     write_state(&file, &state)?;
                 }
                 Ok(json!({"renewed": count}))
@@ -1066,7 +1079,7 @@ pub fn handle(root: &Path, input: &WorkbenchRequestsInput) -> StudioResult<Value
                                 "传入认领时的 run_id",
                             )
                         })?;
-                    if item["run_id"].as_str() != Some(run_id) {
+                    if !lease::owned(item, run_id, now_ms()) {
                         return Err(StudioError::new(
                             "REQUEST_NOT_OWNED",
                             "只有当前认领者可以释放",
@@ -1076,7 +1089,7 @@ pub fn handle(root: &Path, input: &WorkbenchRequestsInput) -> StudioResult<Value
                 }
                 item["status"] = json!("pending");
                 item["claimed_by"] = Value::Null;
-                item["run_id"] = Value::Null;
+                lease::transfer(item, None)?;
                 item["lease_expires_at"] = Value::Null;
                 item["updated_at"] = json!(now_ms());
                 let request = item.clone();
@@ -1098,7 +1111,7 @@ pub fn handle(root: &Path, input: &WorkbenchRequestsInput) -> StudioResult<Value
                         "不能完成已取消的派单",
                     ));
                 }
-                if !(status == "claimed" && item["run_id"].as_str() == Some(run_id)) {
+                if !lease::owned(item, run_id, now_ms()) {
                     return Err(StudioError::new(
                         "REQUEST_NOT_OWNED",
                         "只有当前认领者可以完成或拒绝该派单",
@@ -1171,56 +1184,24 @@ pub fn handle(root: &Path, input: &WorkbenchRequestsInput) -> StudioResult<Value
     result
 }
 
-/// doc_edit 带 run_id 写入时在锁内续期该 run 认领中的 doc 请求。路径不存在立即早退。
-pub fn renew_doc_lease_by_run(root: &Path, run_id: &str) -> StudioResult<u64> {
-    let file = root.join(".pm-studio/workbench/requests.json");
-    if !file.is_file() {
-        return Ok(0);
+/// 首页聚合不取锁、不写入。无法核对的队列沿用不可读时的隐藏行为。
+fn home_requests(store: Store) -> Vec<Value> {
+    let Ok(mut state) = load_listing(&store) else {
+        return Vec::new();
+    };
+    match state["requests"].take() {
+        Value::Array(rows) => rows,
+        _ => Vec::new(),
     }
-    let lock_path = file.with_extension("lock");
-    let lock = acquire_lock(&lock_path)?;
-    let mut state = load_state(&file)?;
-    let now = now_ms();
-    let mut count = 0u64;
-    for item in state["requests"].as_array_mut().into_iter().flatten() {
-        if item["kind"].as_str() == Some("doc")
-            && status_of(item) == "claimed"
-            && item["run_id"].as_str() == Some(run_id)
-        {
-            item["lease_expires_at"] = json!(now + REQUEST_LEASE_MS);
-            item["updated_at"] = json!(now);
-            count += 1;
-        }
-    }
-    if count > 0 {
-        write_state(&file, &state)?;
-    }
-    drop(lock);
-    Ok(count)
 }
 
-/// 供 home 聚合只读使用：返回命中状态的请求（不取锁、不写）。
 pub fn read_project_requests(root: &Path) -> Vec<Value> {
-    let file = root.join(".pm-studio/workbench/requests.json");
-    let Ok(bytes) = fs::read(&file) else {
-        return Vec::new();
-    };
-    let Ok(state) = serde_json::from_slice::<Value>(&bytes) else {
-        return Vec::new();
-    };
-    state["requests"].as_array().cloned().unwrap_or_default()
+    home_requests(Store::Project(normalize_root(root)))
 }
 
 pub fn read_personal_requests() -> Vec<Value> {
     let Ok(dir) = workbench_dir() else {
         return Vec::new();
     };
-    let file = dir.join("requests.json");
-    let Ok(bytes) = fs::read(&file) else {
-        return Vec::new();
-    };
-    let Ok(state) = serde_json::from_slice::<Value>(&bytes) else {
-        return Vec::new();
-    };
-    state["requests"].as_array().cloned().unwrap_or_default()
+    home_requests(Store::Personal(dir))
 }

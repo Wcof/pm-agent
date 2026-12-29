@@ -66,6 +66,7 @@ pub(super) fn dependency_ref(value: &str) -> Value {
 }
 
 pub(super) fn parse_feature_links(raw: &str) -> Value {
+    let mut nodes = BTreeSet::new();
     let mut stories: Vec<String> = Vec::new();
     let mut boards: Vec<String> = Vec::new();
     let mut rules: Vec<String> = Vec::new();
@@ -79,6 +80,7 @@ pub(super) fn parse_feature_links(raw: &str) -> Value {
             };
             let key = key.trim().to_ascii_lowercase();
             match key.as_str() {
+                "node" | "nodes" => nodes.extend(split_link_values(value)),
                 "story" | "stories" => {
                     for item in split_link_values(value) {
                         if !stories.iter().any(|old| old.eq_ignore_ascii_case(&item)) {
@@ -124,6 +126,7 @@ pub(super) fn parse_feature_links(raw: &str) -> Value {
         }
     }
     json!({
+        "nodes": nodes,
         "stories": stories,
         "boards": boards,
         "rules": rules,
@@ -153,24 +156,12 @@ pub(super) fn parse_feature_tables(doc: &ParsedDoc) -> FeatureTableDoc {
     let mut story_columns_done = false;
     let mut feature_columns_done = false;
     let mut seen_block_starts: BTreeSet<usize> = BTreeSet::new();
-    for section_index in 0..doc.sections.len() {
+    'sections: for section_index in 0..doc.sections.len() {
         let blocks = find_tables(doc, section_index);
-        for block in blocks {
+        for (position, block) in blocks.into_iter().enumerate() {
             if !seen_block_starts.insert(block.start) {
                 continue;
             }
-            let owner = (0..doc.sections.len())
-                .filter(|index| {
-                    doc.sections[*index].start <= block.start
-                        && block.start < doc.sections[*index].end
-                })
-                .max_by_key(|index| doc.sections[*index].start)
-                .unwrap_or(section_index);
-            let table_index = find_tables(doc, owner)
-                .iter()
-                .position(|candidate| candidate.start == block.start)
-                .unwrap_or(0);
-            let anchor = doc.sections[owner].anchor.clone();
             let joined = block
                 .header
                 .iter()
@@ -180,9 +171,26 @@ pub(super) fn parse_feature_tables(doc: &ParsedDoc) -> FeatureTableDoc {
             let is_story = joined.contains("用户故事")
                 || joined.contains("验收标准")
                 || joined.contains("userstory");
-            let is_feature =
-                joined.contains("端") || joined.contains("平台") || joined.contains("platform");
-            if is_story && !story_columns_done {
+            let is_feature = !is_story
+                && (joined.contains("端")
+                    || joined.contains("平台")
+                    || joined.contains("platform"))
+                && (joined.contains("功能") || joined.contains("feature"));
+            if (story_columns_done || !is_story) && (feature_columns_done || !is_feature) {
+                continue;
+            }
+            // 只对选中的两类表定位编辑坐标。父章节包含子表，编辑时按所属章节编号。
+            let owner = doc.section_at(block.start).unwrap_or(section_index);
+            let table_index = if owner == section_index {
+                position
+            } else {
+                find_tables(doc, owner)
+                    .iter()
+                    .position(|candidate| candidate.start == block.start)
+                    .unwrap_or(0)
+            };
+            let anchor = &doc.sections[owner].anchor;
+            if is_story {
                 let ids = column_index(&block.header, &["故事id", "storyid", "故事编号", "story"]);
                 let role = column_index(&block.header, &["角色", "role", "用户角色"]);
                 let story = column_index(
@@ -215,15 +223,10 @@ pub(super) fn parse_feature_tables(doc: &ParsedDoc) -> FeatureTableDoc {
                         "feature_ids": [],
                         "row_index": row_index,
                         "table_index": table_index,
-                        "anchor": anchor.clone(),
+                        "anchor": anchor,
                     }));
                 }
-            }
-            if is_feature
-                && !is_story
-                && !feature_columns_done
-                && (joined.contains("功能") || joined.contains("feature"))
-            {
+            } else {
                 let ids = column_index(&block.header, &["id", "功能id", "featureid", "编号"]);
                 let platform = column_index(&block.header, &["端", "终端", "平台", "platform"]);
                 let module = column_index(&block.header, &["模块", "module"]);
@@ -277,9 +280,12 @@ pub(super) fn parse_feature_tables(doc: &ParsedDoc) -> FeatureTableDoc {
                         "parent_id": if parent_id.is_empty() { Value::Null } else { json!(parent_id) },
                         "row_index": row_index,
                         "table_index": table_index,
-                        "anchor": anchor.clone(),
+                        "anchor": anchor,
                     }));
                 }
+            }
+            if feature_columns_done && story_columns_done {
+                break 'sections;
             }
         }
     }
@@ -495,8 +501,8 @@ pub fn feature_list_summary(text: &str) -> Option<Value> {
 
 /// frontmatter 的 doc_type（如 prd / feature-list / business-flow）。
 pub fn document_doc_type(text: &str) -> Option<String> {
-    parse_doc(text)
-        .frontmatter
+    parse::parse_frontmatter(text)
+        .0
         .get("doc_type")
         .and_then(Value::as_str)
         .map(str::trim)

@@ -1,14 +1,46 @@
-> **仓库拆分说明（A 面 / B 面分离）**：本仓库 **PM Agent**（`Wcof/pm-agent`）独立承接 **A 面**（Rust 核心 `pm-studio`、MCP/CLI 协议、门禁校验、`methods/`、`.agents/skills/pm-studio/`、宿主适配与画布内核 `src/canvas/`）。可视化工作台 **B 面** 已拆分为独立仓库 **Persons Studio**（`https://github.com/Wcof/PersonsStudio`），运行 `pm-studio studio` 时可通过 `PERSONS_STUDIO_DIR` 指向它。
-
 # PM Studio
 
-本仓提供 PM Studio 5.0.0 的本地核心、内置画布及宿主协议。在 Codex、Claude Code 或 DeepSeek Harness 的会话中提出需求，直接阅读文档、试用 HTML 原型并反馈修改。查看原型总览可用[内置画布](#内置画布)，以上操作无需安装 Persons Studio。
+PM Studio 是可在通用 Agent 或 Bot 会话中使用的产品经理助手。把原始需求交给它，可以讨论取舍、编写和修改 PRD、制作可操作原型，或按原需求核对交付。模型推理和外部工具调用由宿主负责。
 
-当前版本的正式决策卡作答与人工签收仍通过工作台记录。通过会话直接确认的[产品原则](docs/pm-studio-product-consensus.md#standalone)已确定，支持进度见 [ROADMAP.md](ROADMAP.md#进行中与阻塞)。
+- **只想讨论**　直接使用 [Skill](.agents/skills/pm-studio/SKILL.md)。例如“撤单后退积分，哪些异常需要先定规则？”可以在会话中得到建议和反例，无须建项目。
+- **要改项目**　用 [独立安装](INSTALL.md#独立安装) 接入本地 CLI 或 stdio MCP。先核对原话和已采纳决定，改动后重测受影响的用例。浏览原型可用[内置画布](#内置画布)。
+- **要接着做**　按任务编号找回当前依据、承诺、验证与未决项。会话里的修改意见按对象和版本处理。缺少受信确认通道时，正式决策卡作答和人工签收仍待处理。详见[确认边界](docs/pm-studio-product-consensus.md#standalone)。
 
-[安装与接入](INSTALL.md) · [3.0 工作台设计](docs/pm-studio-v3-design.md) · [工作台与插件协议](.agents/skills/pm-studio/references/workbench.md) · [内置画布](.agents/skills/pm-studio/references/canvas.md) · [方法目录](methods/README.md) · [2.0 完整设计](docs/pm-studio-v2-design.md) · [A 面与 B 面架构](docs/pm-studio-architecture.html#architecture) · [当前进度](ROADMAP.md) · [English](README.en.md)
+[安装与接入](INSTALL.md) · [使用方式](#使用方式) · [方法目录](methods/README.md) · [任务协议](.agents/skills/pm-studio/references/workflow.md) · [当前进度](ROADMAP.md) · [English](README.en.md)
 
-**产品方向与接续**　PM Studio 的目标是让 PM Agent 帮助用户把想法做成能体验、能判断、能修改的原型。延续讨论先读[产品共识与决策记录](docs/pm-studio-product-consensus.md#decisions)，查问题依据看[产品与工程审查](docs/pm-studio-v5-2-product-review.md)，接手后续开发用 [v5.2 DSH 执行方案](docs/pm-studio-v5-2-dsh-execution.md)。实际完成情况以[维护进度](ROADMAP.md)为准。
+**产品方向与接续**　PM Studio 的目标是让 PM Agent 帮助用户把想法做成能体验、能判断、能修改的原型。延续讨论先读[产品共识与决策记录](docs/pm-studio-product-consensus.md#decisions)，查问题依据看[产品与工程审查](docs/pm-studio-v5-2-product-review.md)，既有工程安排见 [v5.2 DSH 执行方案](docs/pm-studio-v5-2-dsh-execution.md)。首次实测前参阅 [PM Agent 整改方案与双项目验收](docs/pm-agent-remediation-plan.md) 和[执行提示词](docs/pm-agent-remediation-prompt.md)。本轮结果见[工程预验收记录](docs/pm-agent-remediation-acceptance.md)与[维护进度](ROADMAP.md)。 第 2.1 版独立运行与能力复用见[验收记录](docs/pm-agent-independent-reuse-acceptance.md)。
+
+## 当前交付与接续
+
+已有项目可用 `project_open({query:"写订单退款的产品需求文档",context_budget:2000})` 同时读取当前依据和首选方法步骤。结果在 `focus`，不自动采纳或创建任务。摘要标明未读范围，正式收尾仍需检查对应任务。
+
+支持 MCP 表单的可信宿主可按[会话人工确认](INSTALL.md#会话人工确认)启用 `human_review`。决策卡、整件签收、单项认可与打回共用原有记录。默认启动方式保留待确认状态。
+
+独立会话接续可用 `task_resume({id,view:"brief"})`，先读当前契约、失效依据、交付状态与未决事项，再按返回入口展开历史和来源。来源正文默认 2000 个 Unicode 字符，可用 `context_budget` 调整。`task_list` 支持状态筛选与分页，默认每页 50 项，按 `next_offset` 继续读取；损坏记录单独提示。完整视图仍是 `task_resume({id})` 的默认行为。详见[会话接续](docs/pm-agent-session-continuity.md)。
+
+用户更正已采纳决定后，用新决定或新原话的编号查 `change_impact({changed_files:["refund-15"]})`。可以回查旧版依赖、任务、原稿及正反用例。仅共用旧材料的规则单独列为待核对。查页面时，系统会提示无法定位的操作入口。详见[更正已采纳决定](.agents/skills/pm-studio/references/ingest.md#decision-changes)与[增量核对](.agents/skills/pm-studio/references/verification.md#增量核对)。
+
+默认 MCP 的 10 个工具包含 `method_search`。传入 `include_steps:true` 同时获取候选和首选的业务步骤。遇到截断、改选或旧程序缺少该参数时，用 `method_read` 补读。其余工具按名查询 `pm_tool_search` 后用 `pm_tool_call` 调用。明确点名的方法 ID 或历史别名优先。仅有相似字词不能证明用户意图，同一问题有多个合理解释时请结合项目决定核实。参见[方法目录](methods/README.md)。
+
+长程任务用 `task_start` 或 `task_resume` 查看 `request_trace`。它从契约直接引用的原话和已采纳决定的直接来源，找出待核对的功能编号及其来源关联的规则、正反用例和产物状态。截断或无关联时查[原话与项目记忆](.agents/skills/pm-studio/references/ingest.md#原话核对)。编号可能来自排除项，不能自动转成承诺。单件产物通过也不能推导用户已经签收。
+
+使用任务账本时，`task_revise` 后会核对初始和中途新增的验收承诺。自主任务从 `task_resume.autopilot.scope_removed_without_basis` 查看缺口。恢复原条款或用 `basis` 引用明确处置整条承诺的已答决策卡。例如「撤单明细导出延期到二期」只适用于明细导出。重新纳入的条款再次移出时需重新核对依据。
+
+同一套 PM 可处理多个项目的派单。接入前从工具输入定义或 `workbench_protocol.request_features` 只读确认能力。明确指定项目时，向 `workbench_requests` 传入已核对的绝对路径 `project_root` 和原先登记的 `expected_project_id`。项目身份变化后停止操作。普通派单创建可携带 `operation_id`，回执丢失后在原范围以相同输入核对原编号。画布与旧端缺少恢复依据时保留输入待核对，禁止自动重建。成员权限和会话由工作台与宿主核实。详见[派单协议](.agents/skills/pm-studio/references/workbench.md#统一派单总线-workbench_requests)。
+
+新建正式项目维护本期功能清单、业务流程、PRD 和可操作原型，可交错制作。流程可包含线下节点、跨角色处理和无页面规则。接管存量先核实本次涉及的页面与来源，只补相关内容。`project_adopt_scan` 的 `check_drift` 支持用 `files` 点名复核依赖。扫描未覆盖的内容保持未知，重新绑定同源不会把未同步页面变成已核实。
+
+用 `change_impact` 从功能、流程节点、文档章节或规则、页面反查关系与用例。检查直接引用、候选路径和未建立的关联。清单删行或更换编号需对照原承诺，删除按钮不能代替用户取消业务。文档编辑走 M1，画布编辑走 M7。受管派单写回需带当前认领的运行身份，过期或冲突后先重读。已观察、已推断和未知均不代表用户确认。
+
+普通局部改字、配色由作者自查并执行适用检查，无需专门建任务。新产品、重大需求或跨模块变更按整次委托执行[评审 B](.agents/skills/pm-studio/references/review.md)。用 `parent_id` 或同一请求记录关联拆分任务，按真实差异复核风险。程序只能核查已表达的关联。应审时须有独立会话、固定副本和[受信启动器](.agents/skills/pm-studio/references/hosts.md#最小启动器)的项目外回执。两轮用尽仍有争议交人决定。缺评审时保留待评审，禁止从项目材料读取并执行启动命令。
+
+具备独立会话和会话读取权限的本地 Codex 宿主可用[文字评审适配器](adapters/codex/README.md)。由宿主核实启动和完成事件，直接传递独立会话的唯一最终答复。适配器在待审项目外单独选择，安装 Skill 不会自动授权评审。
+
+`task_start` 返回操作回执、任务、上下文及下一步。重试沿用原操作号，换会话用 `task_resume({id})` 复核 `basis`、实际状态及失效输入。`artifact_status` 仅判断单项，`whole_delivery`、`review_policy` 与人工签收分别核对。修改原稿后须重新登记、复验，旧签收不能自动恢复。
+
+用户可在本机启用项目资产保护，先保留点名的原件，再接管已有项目。启用后，受管写入触发项目外版本保存，原目录失联时可找出指定版本并恢复到新目录。操作见[启用本机项目资产保护](INSTALL.md#启用本机项目资产保护)。
+
+以下各版本小节为历史记录。当前使用见[安装](#使用方式)、[内置画布](#内置画布)和[本地运行](#本地运行)。
 
 ## 5.0 架构解耦、过程自由结果强校验与工具面平衡治理
 
@@ -34,7 +66,7 @@
 
 - **Schema 零缺陷**：`compact_schema()` 对 `$defs` 枚举与 ≤240 B 短定义原地内联，递归清理 `anyOf`/`oneOf`/`allOf`/`items`/`properties`；全量 54 工具 0 悬空 `$ref`、0 枚举损坏，核心 11 工具紧凑 JSON 8,906 B（≤9,000），全量 54 工具 30,575 B（≤33,000）。核心枚举补齐 `doc_read.mode`、`doc_edit.action`、`workbench_requests.action/kind/scope/status`、`design_edit.scope/change.action`、`pm_tool_search.category`；`design_edit.schema_version` 默认 1。
 - **JSON 化查书与一步纠偏**：`pm_tool_search` 新增 `names`（≤12）批量查书，`include_schema:true` 返回未折叠完整 Schema，10 个高频/复杂工具带 1–3 条经 `Request` 反序列化单测锁死的 `examples`；`design_edit` 非法 `change.action`、`doc_edit` 未知 action、serde 顶层错误都返回 `INVALID_INPUT` 并直接给出合法值与 `pm_tool_search(names:[...])` 指引。
-- **9 条链路**：`project_open(initialize:null)` 只读 `summary`；`doc_edit` 默认静默同步 `.rules.json`（`sync_contract:false` 跳过）；`workbench_requests(claim)` 内联 `.pm-studio/handoffs/*.md` `handoff_content`（≤16 KiB）；`changes_prepare(auto_apply:true)` 一步 M1 原子提交；`doc_read(mode:"slice")` 按页返回 `matched_sections`/`matched_rules`/`available_boards` 与 ≤4,000 字符 `global_sections`；`method_read` `outline`/`section` 切片且大 reference 默认截 12,000 字符但 `digest` 仍按完整原文；`artifact_register(refresh_digests:true)` 增量 `upsert_verification_cases`/`remove_verification_case_ids`。
+- **9 条链路**：`project_open(initialize:null)` 只读 `summary`；`doc_edit` 默认同步可编译且与原稿一致的规则（`sync_contract:false` 跳过）；`workbench_requests(claim)` 内联 `.pm-studio/handoffs/*.md` `handoff_content`（≤16 KiB）；`changes_prepare(auto_apply:true)` 一步 M1 原子提交；`doc_read(mode:"slice")` 按页返回 `matched_sections`/`matched_rules`/`available_boards` 与 ≤4,000 字符 `global_sections`；`method_read` `outline`/`section` 切片且大 reference 默认截 12,000 字符但 `digest` 仍按完整原文；`artifact_register(refresh_digests:true)` 增量 `upsert_verification_cases`/`remove_verification_case_ids`。
 - **文档与门禁**：`SKILL.md` 4,199 B、`SKILL.md + workflow.md` 14,459 B；`canvas.md` 4,620 B + `canvas-advanced.md` 7,490 B 二拆并注册 `setup.mjs`；`verification.md` 9,170 B 去编年史。全量 Rust 145 + Node/Chrome 99 测试通过。
 
 ## 4.8 渐进披露、MCP 工具目录与双速工作流
@@ -71,7 +103,7 @@
 
 - **空间治理**：`setup.mjs` 的 `--binary` 始终优先并直接安装实传文件；源码构建把 `CARGO_TARGET_DIR` 指向本机共享编译目录（或显式环境值），仅复用 clean 且 `version + HEAD` 完全匹配的共享版本缓存，dirty 源码不碰旧缓存；升级成功清理项目内 `runtime/source`。`.tmp/` 与系统临时目录的夹具不再进入最近项目或会话发现。
 - **概览与变更篮**：新增默认「概览」Tab（本轮简报、选择题待拍板卡、待你验收、页面快捷地图）与顶栏「变更篮 (N)」抽屉；拍板、PRD Diff、批注、原型标注与验收打回统一入篮，一次打包生成 `.pm-studio/handoffs/<id>.md` 结构化交接单、单条 `workbench_requests` 并推进文档基线。
-- **调研与 PRD**：调研页改为「调研对象 → 核心结论 → 本次做法」决策卡，L3 原始 URL 与抓取校验默认折叠；PRD 按 H2/H3/H4 嵌套，点击块原地编辑，保存后静默同步规则契约与快照 Diff 竖条；右侧支持放大 Lightbox 与纯页面预览的分屏活原型对照（页面切换/销毁释放画布引用）。
+- **调研与 PRD**：调研页改为「调研对象 → 核心结论 → 本次做法」决策卡，L3 原始 URL 与抓取校验默认折叠；PRD 按 H2/H3/H4 嵌套，点击块原地编辑，保存后按规则来源同步契约并更新快照 Diff 竖条；右侧支持放大 Lightbox 与纯页面预览的分屏活原型对照（页面切换/销毁释放画布引用）。
 - **验收**：全中文规则短标题与内联 PRD 原句，机器健康摘要一行展示；全屏可缩放 Lightbox 支持 50/100/150/适应屏幕与同产物切换；打回使用快捷问题标签并自动入变更篮，不再即时弹遮挡条，也不改 M4 机器验证状态。
 - **4.5 当时的行为**：仅 `doc_edit_ui` 保存后自动编译规则契约（失败只 warning 不回滚保存）、`studio-doc-diff` / `studio-doc-baseline-reset` 本地 UI 命令与 `/api/review_cart_*` 本地侧车；4.5 时为 **50 个共享工具**（4.6 增至 51）。旧版调研记录、PRD 和任务格式无需迁移。
 
@@ -85,14 +117,9 @@
 
 ## 工作台首页
 
-从本仓库启动 4.9.0 本地工作台，使用 Node.js 22.20 或更新版本。
+此节和下节记录拆分前的工作台交互。当前 `pm-studio studio` 仅转交外部工作台，需要已配置的 Persons Studio。安装 PM Agent 不会安装工作台。
 
-```sh
-cargo build --locked
-./target/debug/pm-studio studio
-```
-
-启动后进入「工作台」首页：
+PM 核心的 `workbench-data` 每次刷新只汇总首页所需字段。同一项目在本次读取中共用知识目录和受修订保护的产物摘要，逐份核对来源、规则、报告与签收。已完成任务引用相同产物时，复用本次的验收结果，仍逐项核对各自的承诺、用例归属和评审轮次。读取前后各按文件内容核对一次完整项目修订，期间发生变更时提示刷新。跨项目、跨请求和写入操作均不沿用这批结果。
 
 - **消息与通知**：任务等待输入、受阻/失败、产物待复核和插件消息；支持已读、归档，不复制任务或消息正文，不保存提示词或密钥。
 - **我的待办**：人的行动，可快速添加、设置优先级/截止、勾选完成；与 Agent 任务分开，勾选待办不会修改任务状态。
@@ -103,7 +130,7 @@ cargo build --locked
 顶部导航的「项目」进入原有项目列表。从 Codex、Claude Code、DeepSeek Harness、ZCode、WorkBuddy 与 AtomCode 的本地会话记录提取目录与时间，按真实目录合并。只列出完整安装 PM Studio 的项目。检索与安装依据见[项目工作空间](docs/implementation.md#项目工作空间)。
 
 - 项目列表按最近活动排序，可搜索项目、路径或宿主，筛选进行中、待处理和已完成。状态取自任务和当前验收，来源表示目录有对应宿主会话。需要继续开发时回到原宿主，完成后刷新项目。
-- 找不到会话时，用「打开本地项目」补充已安装的目录，或运行 `./target/debug/pm-studio studio ../plan ../demo`。最近记录只保存目录。`--no-open` 只打印本机地址。
+- 找不到会话时，用「打开本地项目」补充已安装的目录。最近记录只保存目录。`--no-open` 只打印本机地址。
 - 单击选中项目卡片，双击打开。用键盘聚焦后按 Enter，触屏轻点即可进入。点击左上角返回首页更换项目。
 - 从「概览」查看待决事项，在「调研」核对依据，通过「清单」「流程」「文档」查看和编辑需求，在「验收」核对交付结果。执行记录位于「引擎 / 调试」。用 ⌘ K 或 Ctrl K 搜索项目内的内容。
 - 进入「原型」查看全部画板。拖动画板调整编排，双击进入单页编辑，点「返回总览」回到原来的视角。单页编辑用「矩形」「文字」工具在画布直接画出元素，再改字、拖动、缩放或调整样式；切换到「交互」可操作原型。保存编辑会修改原稿。
@@ -126,24 +153,24 @@ AI 可通过 `workbench_protocol` 读取清单与数据格式，写插件目录�
 ./target/debug/pm-studio workbench-action workbench_todo_create --input '{"title":"写周报"}'
 ```
 
-融入 DeepSeek Harness：
+DeepSeek Harness 的「我的工作台」由 Persons Studio 提供。PM Agent 通过项目级 MCP 和原生 Hook 接入宿主。
 
-- `adapters/dsh-workbench/`：完整 bundle，Host 注册工作台工具与同源路由，Client 在 DSH 左侧导航增加 PM Studio 入口并在主面板显示工作台首页。
-- `adapters/dsh-workbench-mcp/`：配置型 MCP bundle，通过 `pm-studio serve` 暴露全部 MCP 工具，不增加界面。
+- 在目标项目运行 `node .agents/skills/pm-studio/scripts/setup.mjs --root . --hosts deepseek-harness`。
+- 桌面版从安装回执的 `desktop_bundle` 安装本地组合包。Web 和 headless 分别加载各自的 `--patch` 文件。使用方式见[接入与切换](.agents/skills/pm-studio/references/install.md#deepseek-harness)，真实模型的 Stop 续跑见[宿主验收记录](docs/pm-studio-runtime-observation.md#deepseek-harness-030-rc5)。
 
-个人工作台数据位于 `PM_STUDIO_HOME`（默认 `~/.pm-studio`）下的 `workbench/`；项目数据格式与修订规则不变。原有工具全部保留，4.0 后 CLI 与 stdio MCP 共享 50 个工具，4.6 新增第 51 个 `project_adopt_scan`，4.7 新增第 52 个 `change_impact`，4.8 新增 `pm_tool_search` / `pm_tool_call` 共 54 个（MCP 默认只直出 11 个核心工具）。
+个人工作台数据位于 `PM_STUDIO_HOME`（默认 `~/.pm-studio`）下的 `workbench/`；项目修订只覆盖项目内容，个人资料能力见[项目记忆](#project-memory)。当前安装器分别核对 CLI 工具与 MCP 核心工具，数量见安装回执中的 `verification`。
 
 ## PM Studio 4.0 标准工作台
 
 - 插件协议 v2：`protocol: 2` 支持 `runtime.kind: "mcp" | "slot"`、标准 MCP 懒启动/连接池、Skill 渐进披露（`workbench_plugin_skill_read`）与 `contributes` 的 `home-card` / `project-tab` / `sidebar-panel` 插槽；沙箱 iframe 无 `allow-same-origin`，经 `pm-studio-plugin-v2` 白名单桥接。5 个旧内置插件 ID 保持，新增 `pm-discovery` 与 `pm-verify`。
 - 统一派单总线：`workbench_requests` 支持 list/create/claim/renew/release/force_release/complete/reject/cancel，5 分钟租约、`run_id` 归属与 `kind: canvas` 透明桥接。首页「向 Agent 派单」一句话入口提交后进入 Agent 任务列表。
-- 单源双读 PRD：`doc_read` 有界读 outline/section/contract/comments/history；`doc_edit` 支持章节、规则、表格、批注、batch、锁护栏、同文件跨章节自动 rebase 与人/AI 隔离撤销；`doc_compile_contract` 把 Markdown 规则确定性投影为 M4 `rule_contract`，不改写 ArtifactManifest 验收态。
+- 单源双读 PRD：`doc_read` 有界读 outline/section/contract/comments/history；`doc_edit` 支持章节、规则、表格、批注、batch、锁护栏、同文件跨章节自动 rebase 与人/AI 隔离撤销；`doc_compile_contract` 从 Markdown 生成 M4 `rule_contract`。先预览并核对目标，确认要替换已有契约后再传 `write:true`。无规则或校验失败时返回 `written:false` 和诊断，保留已有文件。
 - 0-Token 人工直操：文档视图双击改段/改表自动保存、锁条款、Comment Pin、⌘I 局部派单与 AI 审阅浮条；调研视图按 SourceKind 分三级置信度并确认/驳回/补研；验收视图聚合规则覆盖矩阵、双向跳转与复盘回流 Memory。
 - 示例：`examples/workbench-plugins/weekly-brief/`（非 PM 周报插槽）与 `examples/workbench-plugins/mcp-reference/`（零依赖标准 MCP 连接器模板）。实现方案见 [标准工作台实施总方案](docs/pm-studio-standard-workbench-plan.md)。
 
 ## 使用方式
 
-在产品项目目录安装通用前置 [pm-studio Skill](.agents/skills/pm-studio/SKILL.md)，再完成程序、MCP 与 Hook 接入。
+会话研讨使用通用 [pm-studio Skill](.agents/skills/pm-studio/SKILL.md)。项目读写需要实际可用的 CLI 或 MCP。
 
 安装入口需要 Node.js 22.20 或更新版本。首次构建 PM Studio 程序需要 Git 和 Rust 1.89 或更新版本，Agent 会按安装指引检查环境。
 
@@ -151,23 +178,27 @@ AI 可通过 `workbench_protocol` 读取清单与数据格式，写插件目录�
 npx skills add Wcof/pm-agent --skill pm-studio
 ```
 
-该命令只安装 Skill 文件。首次对 Agent 说“用 PM Studio 初始化当前项目并配置当前宿主”时，Agent 必须执行随包安装器。也可直接运行（将 `codex` 换成实际宿主；全部宿主用 `all`）：
+上面的命令只安装 Skill。使用本地开发版时，从本仓运行安装器并指定构建好的程序。使用已安装的同版 Skill 初始化独立项目后，可以直接执行以下查询。
 
 ```sh
-node .agents/skills/pm-studio/scripts/setup.mjs --root "$PWD" --hosts codex
+node .agents/skills/pm-studio/scripts/setup.mjs --root "$PWD" --hosts standalone
+.pm-studio/runtime/bin/pm-studio --root . call project_open --input '{}'
+.pm-studio/runtime/bin/pm-studio --root . call method_search --input '{"query":"写撤单的产品需求文档","limit":3,"include_steps":true}'
 ```
 
-安装器支持 Codex、Claude Code、WorkBuddy／CodeBuddy、ZCode、DeepSeek Harness 和 AtomCode，安装项目内程序、初始化并验证实际 MCP 调用。其他服务器、Hook 与权限配置保留。Codex／ZCode 的项目级信任、宿主重新加载，以及 DeepSeek overlay 的启动加载，按安装回执完成。加 `--check` 可检查安装状态。
+只使用本地命令行时，单独指定 `--hosts cli`。安装器会安装项目内程序、Skill 和显式检查脚本，不生成宿主配置。用 `--hosts cli --check` 复检。`all` 仍表示七种宿主。
+
+独立模式不注册宿主或原生 Hook，有任务时按[安装协议](.agents/skills/pm-studio/references/install.md)执行显式检查。指定宿主时可把 `standalone` 换成 `codex` 等对应名称。安装器支持 Codex、Claude Code、WorkBuddy／CodeBuddy、ZCode、DeepSeek Harness 和 AtomCode，安装项目内程序、初始化并验证实际 MCP 调用。其他服务器、Hook 与权限配置保留。按安装回执完成项目级信任、插件启用和宿主重新加载。加 `--check` 可检查安装状态。
 
 AtomCode 使用 `--hosts atomcode`，生成项目 `.mcp.json` 与共享 Skill，完成前使用显式任务检查。原型统一使用项目自带画布。
 
 画布型原型默认交付“单页设计＋整体总览”：保留可独立查看的单页，完成后将全部业务界面与关键状态汇集到同一可编辑总览画布，后续修改同步更新。用户可明确选择其他组织方式，详见 [画布交付规则](.agents/skills/pm-studio/references/workflow.md#canvas-delivery)。
 
-可用 `--agent codex`、`--agent claude-code`、`--agent codebuddy` 等选择 Skill 安装目标。WorkBuddy 桌面使用 `.workbuddy` 项目入口，MCP 还需用户级登记；使用 `--hosts workbuddy` 后按回执导入，或显式提供 `--workbuddy-config`。DeepSeek Harness 的 overlay 也需显式加载，默认不依赖未安装的 Hook 桥接插件。安装位置与权限步骤见 [安装说明](INSTALL.md)。
+可用 `--agent codex`、`--agent claude-code`、`--agent codebuddy` 等选择 Skill 安装目标。WorkBuddy 桌面使用 `.workbuddy` 项目入口，MCP 还需用户级登记；使用 `--hosts workbuddy` 后按回执导入，或显式提供 `--workbuddy-config`。DeepSeek Harness 默认使用随包原生 Hook，既有桥接项目可加 `--deepseek-native` 切换。安装位置与权限步骤见 [安装说明](INSTALL.md)。
 
 在产品目录的新会话里直接说“帮我做一个需求：……”，即可由已发现的 Skill 接入产品流程。显式入口：Claude Code、CodeBuddy、WorkBuddy 使用 `/pm-studio` 或安装器提供的 `/PM Studio`；Codex 使用 `/skills` 选择 PM Studio 或 `$pm-studio`。其他宿主的 `/PM Studio` 仅在能够作为文本送达模型时生效。两种入口都遵循宿主权限，详细触发条件和重装验收见 [安装协议](.agents/skills/pm-studio/references/install.md)。
 
-安装后可直接告诉 Agent “用 PM Studio 讨论商城成熟方案”“根据当前规则直接生成一页 Demo”或“将退货期限改为 15 天，更新相关规格与页面”。Agent 先检索内部知识，按需读取方法，通过阶段检查点推进。
+安装后可直接告诉 Agent “用 PM Studio 讨论商城成熟方案”“根据当前规则直接生成一页 Demo”或“将退货期限改为 15 天，更新相关规格与页面”。Agent 按需检索项目知识、方法和检查点。
 
 | 选择 | 对行为的影响 |
 | --- | --- |
@@ -179,7 +210,7 @@ AtomCode 使用 `--hosts atomcode`，生成项目 `.mcp.json` 与共享 Skill，
 
 ### 恢复上次任务
 
-先用 `task_list` 确认任务，再用 `task_resume` 核对当前依据。`completed` 保留历史结果。若 `invalidated_inputs` 或 `completion_issues` 非空，按提示复核来源、文件和验收条款。已结束任务的后续工作通过 `task_start` 的 `parent_id` 建立关联，保留原历史。修订中的任务会在上下文阶段重新绑定显式来源和依赖。
+先用 `task_list` 确认任务，再用 `task_resume` 核对当前依据。`completed` 保留历史结果。若 `invalidated_inputs` 或 `completion_issues` 非空，按提示复核来源、文件和验收条款。同一委托的后续工作通过 `task_start` 的 `contract.parent_id` 建立关联，保留原历史。修订中的任务会在上下文阶段重新绑定显式来源和依赖。
 
 接续结果中的 `delivery_status` 列出各产物状态，`unverified_artifacts` 标明待核对项，`rule_consumers` 给出共享规则的引用关系。未登记的产物会返回 `ARTIFACT_UNREGISTERED`。原型的布局与视觉截图都须完整解码并符合登记尺寸。只有 PNG 文件头、像素损坏或缺少结束块时，需要重新采集有效截图。程序仍需审阅者核对画面内容。详见 [验收协议](.agents/skills/pm-studio/references/verification.md)。
 
@@ -231,7 +262,7 @@ A 面让宿主通过 CLI 或 MCP 读取原稿、提交修改、核验证据。B 
 
 批量意见先加入评审变更篮，再打包成一条派单。画布选区也可直接派单。宿主认领后执行并回写。交付时分别核对人工签收与机器检查，正式验收按严格流程执行。详见 [任务协议](.agents/skills/pm-studio/references/workflow.md)。
 
-**交付前请核对版本。** 原稿修改后到重新登记前，验收页可能仍显示「人工已验收 · 可交付」。请让宿主用 `artifact_status` 核对当前文件和检查结果。若文件已变更，重新登记、复验并核对新版签收。详见 [签收与版本对照](docs/implementation.md#人工签收和当前文件的版本)。
+**交付前请核对版本。** 工作台的显示需在对应版本另验。请让宿主用 `artifact_status` 核对当前文件和检查结果。若文件已变更，重新登记、复验并核对新版签收。详见 [签收与版本对照](docs/implementation.md#人工签收和当前文件的版本)。
 
 | 模块 | 实际职责 |
 | --- | --- |
@@ -239,16 +270,30 @@ A 面让宿主通过 CLI 或 MCP 读取原稿、提交修改、核验证据。B 
 | workflow | 任务契约、知识失效、阶段检查点、等待、接续与逐条验收 |
 | knowledge | 内求、外求与综合结果的结构和来源校验 |
 | delivery | 产物登记、内容检查、证据摘要、影响分析、原型与实现对齐 |
-| memory | Markdown 记录、来源、决定替代、项目和个人库检索、经验沉淀 |
+| memory | 项目知识、决定与纠正、按业务关系检索、可选个人资料和经验导出 |
 | capabilities | 52 项方法与 113 份参考（含设计规范及许可）的按需读取、版本校验、工具匹配和具体接入计划 |
 | design | 原型画板、静态资源、编辑历史、标注、导出与只读设计快照 |
 | workbench | 3.0 工作台核心：首页聚合、个人作用域、插件清单/协议、人的待办与通知展示状态、声明式与进程插件 |
 
-项目配置位于 `.pm-studio/project.json`，任务与事务记录位于 `.pm-studio/`。默认业务目录为 `pm/`，知识使用 YAML frontmatter 与 Markdown，产物、回执及任务使用有版本的 JSON。个人 Markdown 知识库通过注册根目录检索，经验沉淀保留来源快照和独立提交回执。
+<a id="project-memory"></a>
 
-产物登记必须提供生成时的 `input_digests`，记录直接来源与传递依赖的摘要。来源变更后旧产物和旧检查自动标记过期。单文件上限 4 MiB，变更集 8 MiB，项目数据和个人笔记集合各 64 MiB，个人库根必须存在且互不重叠。
+### 项目记忆与资料检索
 
-多文件交付通过 `supporting_files` 绑定源码和资源，`prototype_pages` 将页面 ID 对应到实际 HTML 或浏览器导出的 DOM 快照。任一声明文件变化会使检查过期。`import_discover` 识别 V1 规则块和 setup 凭据，返回配置冲突、文件盘点及导入批次。`import_prepare` 保留原文，映射事实、规则、验收、决定和假设，重复摄入保留首次来源及已有核对状态。
+项目可独立交接和接续。配置位于 `.pm-studio/project.json`，任务与事务记录位于 `.pm-studio/`。默认业务目录为 `pm/`，知识使用 YAML frontmatter 与 Markdown，产物登记、回执及任务使用有版本的 JSON。宿主负责提炼必要的需求、决定、纠正与未决问题，不保存整段对话。先制作原型再初始化时，需另行接管存量文件。项目列表与来源关联都不能恢复误删的原稿，详见[接管与恢复](INSTALL.md#接管已有文件与找回项目)。
+
+```sh
+pm-studio --root /absolute/product call context_search --input '{"query":"优化退款流程","limit":8,"budget":4000}'
+pm-studio --root /absolute/product call context_read --input '{"id":"refund-source"}'
+pm-studio --root /absolute/product memory-local --input - <<'JSON'
+{"action":"preview"}
+JSON
+```
+
+将示例目录和记录编号换成实际值。查询结果的 `navigation` 给出关联对象、依据、缺口与未读范围。旧决定通过 `include_history:true` 追溯，采用后再登记正式依赖。普通查询不读个人库，打开、保存和计算项目修订不遍历个人目录。个人库只在本机授权后按需补查。固定采纳的摘录独立可用，要求最新原文的依据逐条复核。详见[使用与交接](.agents/skills/pm-studio/references/ingest.md)、[安装与迁移](INSTALL.md)和[分项验收](docs/pm-agent-project-memory-acceptance.md)。
+
+产物登记必须提供生成时的 `input_digests`，记录直接来源与传递依赖的摘要。来源变更后旧产物和旧检查自动标记过期。单文件上限 4 MiB，变更集 8 MiB，项目数据和每次个人笔记查询各限 64 MiB。个人目录至多 16 个，仅授权时要求存在且独立。
+
+多文件交付通过 `supporting_files` 绑定源码和资源，`prototype_pages` 将页面 ID 对应到实际 HTML 或浏览器导出的 DOM 快照。任一声明文件变化会使检查过期。`import_discover` 识别 V1 规则块和 setup 凭据，返回配置冲突、文件盘点及导入批次。`import_prepare` 省略旧个人目录字段，保留业务原文，映射事实、规则、验收、决定和假设，重复摄入保留首次来源及已有核对状态。
 
 2.1 的综合阶段要求结构化研究依据。`model_first` 只改变顺序；新产品与原型默认研究相似产品的流程、信息架构和设计，保存实际观察及采用取舍。已有研究可复用，用户明确离线或局部修改可引用真实依据记录例外。检索工具由宿主提供，Rust 核心校验研究记录，不自动代替宿主浏览网页。
 
@@ -268,7 +313,19 @@ A 面让宿主通过 CLI 或 MCP 读取原稿、提交修改、核验证据。B 
 
 ## 验证与开发
 
-工作台编辑文档时，正文、编辑历史与通过校验的规则契约在同一个 M1 事务内保存。规则字段不完整时仍可保存草稿，界面提示契约未同步。清单和流程编辑会核对读取时的版本，发生冲突后请保留草稿，刷新并核对其他人的修改。
+阅读长 PRD 时，按页面或功能用 `doc_read(mode:"slice")` 获取正文与相关规则。项目检索和改动分析在同一次读取中共用原稿的功能、流程与章节解析结果。工作台一次打开文档时，大纲、章节、规则和差异取自同一版正文。下次读取会重新核对文件。单次按锚点查正文仍限 16 个章节。
+
+对照两个本地发布版可运行 `node scripts/bench_doc_reads.mjs /path/to/before/pm-studio target/release/pm-studio 20`。脚本在 `.tmp/evals/doc-reads/` 建立隔离样例，交替测量两版 CLI 启动到输出完成的耗时，逐字节核对结果。报告保留每次用时、按顺序排列的 P50、P75、P95（毫秒）和中位数倍数。普通样例与大量重复标题、表格的压力样例分列，测量范围限本地读取。
+
+用 `node evals/agent-continuity.mjs /path/to/before/pm-studio target/release/pm-studio` 对照门店撤单的 8 个状态，涵盖重大变更评审、跨会话追加承诺和部分恢复。结果写入 `.tmp/evals/agent-continuity/`。方法选择、交付检查及[本轮实测](docs/pm-agent-optimization-acceptance.md)分别核算。
+
+用 `node evals/agent-decisions.mjs /path/to/before/pm-studio target/release/pm-studio` 对照退款期限变更的 12 个结果，检查旧称检索、跨会话接续、排班隔离、首页版本保留及订单详情复验。结果写入 `.tmp/evals/agent-decisions/`。传递依赖与历史追溯另见 [决定变更回归](tests/decision_changes.mjs)。
+
+运行 `node evals/agent-task.mjs /path/to/before/pm-studio target/release/pm-studio 10`，交替测量两版从读取已有委托到换 MCP 会话复查交付的过程。对照门店校对的原稿、方法步骤、证据与改稿失效，结果写入 `.tmp/evals/agent-task/`。合成文本与预期预先给定，不包含模型推理、人工签收或视觉评价。
+
+编辑文档时，正文、编辑历史和可同步的规则在同一个 M1 事务内保存。只有章节锚点的普通正文不会生成规则。正文含完整的七个规则字段，且目标不存在或内容与编辑前的规则一致时，保存会自动生成或更新契约。若目标已与新稿一致，则保留文件原字节。缺字段、删除最后一条规则或同名文件由他人独立修订时，正文仍可保存。核对 `contract_sync.warning` 后再决定是否显式编译，勿用空数组替换原契约。
+
+改稿后先查 `artifact_status`，旧证据与签收失效。若规则、来源和用例仍适用，可用 `artifact_register` 的 `refresh_digests:true` 刷新登记。历史报告仍会保留，需用新稿完成正文和业务检查，再由人重新签收。清单和流程编辑会核对读取时的版本，发生冲突后请保留草稿，刷新并核对其他人的修改。
 
 结构评测结果写入 `.tmp/evals/`，会议室示例的浏览器证据保存在 `.tmp/booking-eval/run-*/artifacts/.evidence/schedule/`。已安装项目的本地状态与共享文件范围见 [安装说明](INSTALL.md#项目文件与版本管理)。
 
@@ -276,13 +333,15 @@ A 面让宿主通过 CLI 或 MCP 读取原稿、提交修改、核验证据。B 
 cargo fmt --check
 cargo check --locked
 cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
-# 运行本地方法检索对照，输出分组统计和每条候选
+cargo test --locked -- --test-threads=1
+node scripts/check_architecture_guard.mjs
+node --test --test-concurrency=1 tests/codex_review.mjs tests/project_memory.mjs tests/recovery.mjs tests/standalone.mjs tests/session_continuity.mjs
+# 历史题、同问异标和独立自然语言题分列，输出首选、前五、空结果及每条候选
 node evals/check-method-search.mjs
 bash evals/run-evals.sh --dry-run
 python3.11 -m unittest tests.test_post_generation_hook tests.test_repository_contract -q
 # 已有 Playwright 模块和 Chrome 时；先由 cargo test 构建 CLI
-PM_STUDIO_PLAYWRIGHT=/absolute/path/to/playwright PM_STUDIO_BROWSER=chrome node --test tests/browser_verification.mjs tests/canvas.mjs tests/project_studio.mjs tests/workbench.mjs
+PM_STUDIO_PLAYWRIGHT=/absolute/path/to/playwright PM_STUDIO_BROWSER=chrome PM_STUDIO_BIN="$PWD/target/debug/pm-studio" node --test --test-concurrency=1 tests/browser_verification.mjs tests/canvas.mjs tests/canvas-interactions.mjs tests/points-remediation.mjs tests/impact_remediation.mjs
 PM_STUDIO_PLAYWRIGHT=/absolute/path/to/playwright PM_STUDIO_BROWSER=chrome node evals/room-booking.mjs
 ```
 

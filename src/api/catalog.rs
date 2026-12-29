@@ -48,7 +48,7 @@ impl McpProfile {
 pub const CORE_TOOL_NAMES: [&str; 10] = [
     "project_open",
     "change_impact",
-    "workbench_requests",
+    "method_search",
     "doc_read",
     "doc_edit",
     "design_snapshot",
@@ -87,7 +87,7 @@ pub fn deprecated_alias_target(name: &str) -> Option<&'static str> {
         .map(|(_, target)| *target)
 }
 
-/// 静态工具名查表：覆盖 41 个标准工具 + 18 个隐藏兼容别名（全部 54 个历史名 100% 受理）。
+/// 静态工具名查表：覆盖 42 个标准工具 + 18 个隐藏兼容别名（全部 54 个历史名 100% 受理）。
 pub fn is_known_tool(name: &str) -> bool {
     if deprecated_alias_target(name).is_some() {
         return true;
@@ -138,22 +138,23 @@ fn build_tools() -> StudioResult<Vec<Tool>> {
 
 fn compact_tool_description(name: &str) -> Option<&'static str> {
     Some(match name {
-        "project_open" => "打开工作区（initialize/null）。",
-        "change_impact" => "只读变更影响与分级。",
-        "workbench_requests" => "工作台派单队列操作。",
-        "doc_read" => "PRD 切片/分节读取。",
-        "doc_edit" => "原子编辑 PRD。",
-        "design_snapshot" => "只读设计概览。",
-        "design_read" => "只读 HTML 原稿元素与样式。",
-        "design_edit" => "原子编辑画板与元素。",
-        "pm_tool_search" => "搜索完整工具目录与 Schema。",
-        "pm_tool_call" => "按名调用共享工具。",
+        "project_open" => "打开项目",
+        "change_impact" => "影响分析",
+        "workbench_requests" => "工作台派单",
+        "doc_read" => "读取文档",
+        "doc_edit" => "编辑文档",
+        "design_snapshot" => "画布概览",
+        "design_read" => "读取画板元素",
+        "design_edit" => "编辑画板",
+        "pm_tool_search" => "检索工具与参数",
+        "human_review" => "请人作答决策卡或签收产物",
+        "pm_tool_call" => "按名称调用",
         _ => return None,
     })
 }
 
-/// 按 MCP 档位返回 tools/list：Core 只直出 10 个核心工具，Full 暴露全部 41 个标准工具。
-/// tools/call 不受档位限制，仍原生受理全部 41 个标准工具 + 18 个历史兼容别名。
+/// 按 MCP 档位返回 tools/list：Core 只直出 10 个核心工具，Full 暴露全部 42 个标准工具。
+/// tools/call 不受档位限制，仍原生受理全部 42 个标准工具 + 18 个历史兼容别名。
 pub fn mcp_tools(profile: McpProfile) -> StudioResult<Vec<Tool>> {
     let all = tools()?;
     match profile {
@@ -180,12 +181,13 @@ pub fn tool_category(name: &str) -> &'static str {
     match name {
         "task_start" | "task_resume" | "task_list" | "task_checkpoint" | "task_revise"
         | "task_status" | "task_finish" | "artifact_register" | "artifact_check"
-        | "artifact_status" | "alignment_check" => "delivery",
-        "context_search" | "context_read" | "method_search" | "method_read" | "changes_prepare"
+        | "artifact_status" | "alignment_check" | "human_review" => "delivery",
+        "context_search" | "context_read" | "method_read" | "changes_prepare"
         | "knowledge_health" | "capability_match" | "experience_prepare" | "v1_import"
         | "project_promote" | "project_adopt_scan" => "knowledge",
         "design_generation" | "design_measure" => "design",
         "runtime_diagnostics"
+        | "workbench_requests"
         | "workbench_home"
         | "workbench_plugin_manage"
         | "workbench_plugin_use"
@@ -398,7 +400,10 @@ fn tool_search_keywords(name: &str) -> &'static str {
         "artifact_check" => "产物验收 检查报告 证据 实测",
         "artifact_status" => "产物状态 验收状态 缺失检查",
         "task_finish" => "任务完成 封板 门禁 结束",
-        "changes_prepare" => "变更准备 应用变更 原子提交",
+        "context_search" => "项目记忆 知识检索 查询候选 模块 纠正 个人资料 历史 业务关联",
+        "context_read" => "读取记忆 原文复核 依据 摘录 版本",
+        "knowledge_health" => "知识健康 断链 交接 冲突 迁移",
+        "changes_prepare" => "变更准备 应用变更 原子提交 保存记忆 模块 采纳摘录",
         "experience_prepare" => "经验沉淀 跨库 个人知识库",
         _ => "",
     }

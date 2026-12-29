@@ -273,6 +273,38 @@ fn archive_old_files(
 
 /// 查找与本次将提交内容相同的已成功 adoption ingest 事务（不重放归档/事务，供同输入
 /// 重放与「提交成功但纳管记录失败」恢复使用）。
+// 覆盖会归档未纳管的旧文件。对已收编文件仅兼容单独追加的显式解锁标注，
+// 不能凭页面中有一个解锁标志就放行其他人工改动。
+fn unchanged_or_unlock(ws: &Workspace, change: &FileChange) -> bool {
+    let (Ok(current), Ok(old)) = (ws.read_bytes(&change.path), change.bytes()) else {
+        return false;
+    };
+    if current == old {
+        return true;
+    }
+    if !change.path.ends_with(".html") {
+        return false;
+    }
+    let (Ok(current), Ok(old)) = (std::str::from_utf8(&current), std::str::from_utf8(&old)) else {
+        return false;
+    };
+    let Some((head, end)) = old.rsplit_once("</body>") else {
+        return false;
+    };
+    let Some(insert) = current
+        .strip_prefix(head)
+        .and_then(|v| v.strip_suffix(end))
+        .and_then(|v| v.strip_suffix("</body>"))
+    else {
+        return false;
+    };
+    insert
+        .trim()
+        .strip_prefix("<div style=\"--pm-locked:0\">")
+        .and_then(|s| s.strip_suffix("</div>"))
+        .is_some_and(|s| matches!(s.trim(), "" | "未锁" | "未锁定" | "已解锁"))
+}
+
 fn workspace_matches_changes(workspace: &Workspace, changes: &[FileChange]) -> bool {
     changes
         .iter()
@@ -490,6 +522,7 @@ pub fn ingest_html(
         overwrite: None,
         max_pages: input.max_pages,
         max_files: input.max_files,
+        files: None,
     };
     let scanned =
         super::scan::scan_target(&source_canonical, record.same_directory, &root, &scan_input)?;
@@ -645,6 +678,32 @@ pub fn ingest_html(
         }));
     }
 
+    if overwrite && !existing.is_empty() && record.stage == "baseline_ingested" {
+        let operation = record
+            .ingested_boards
+            .first()
+            .map(|b| b.operation_id.as_str())
+            .unwrap_or("");
+        crate::contracts::validate_id(operation)?;
+        let entry: Value = serde_json::from_str(
+            &workspace.read(&format!(".pm-studio/transactions/{operation}.json"))?,
+        )?;
+        let original: Vec<FileChange> =
+            serde_json::from_value(entry["request"]["changes"].clone())?;
+        let live: Vec<_> = original.into_iter().filter(|c| !c.deleted).collect();
+        if live.iter().any(|c| !unchanged_or_unlock(workspace, c))
+            || existing.iter().any(|path| {
+                !live.iter().any(|c| &c.path == path)
+                    && changes.iter().any(|c| &c.path == path && !c.deleted)
+            })
+        {
+            return Err(StudioError::new(
+                "ADOPTION_LOCAL_EDIT_CONFLICT",
+                &target_rel,
+                "本地页面、配置或资源已改动，请按 M7 合并，禁止整包覆盖",
+            ));
+        }
+    }
     let seed = digest(format!("{}{}{}", scanned.source_digest, target_rel, revision).as_bytes());
     let operation_id = format!("adoption-ingest-{}", &seed[..20]);
     let change = ChangeSet {

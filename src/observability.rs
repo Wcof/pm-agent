@@ -215,13 +215,19 @@ fn base(transport: &str, client: Option<&str>, request: Option<&str>) -> Event {
 pub fn execute(
     root: &Path,
     name: &str,
-    mut arguments: Value,
+    arguments: Value,
     invocation: Invocation,
 ) -> StudioResult<Value> {
-    // 查询不产生业务调用，避免诊断自身污染本次执行证据。
-    if name == "runtime_diagnostics" {
-        return api::execute(root, name, arguments);
-    }
+    execute_with(root, name, arguments, invocation, api::execute)
+}
+
+pub(crate) fn execute_with(
+    root: &Path,
+    name: &str,
+    mut arguments: Value,
+    invocation: Invocation,
+    dispatch: impl FnOnce(&Path, &str, Value) -> StudioResult<Value>,
+) -> StudioResult<Value> {
     if invocation.transport == "cli"
         && arguments.get("_trace").is_none()
         && let (Ok(task), Ok(run)) = (
@@ -244,7 +250,7 @@ pub fn execute(
         arguments = inner_arguments;
     }
     let name = unwrapped_name.as_deref().unwrap_or(name);
-    if unwrapped_name.is_some() && name == "runtime_diagnostics" {
+    if name == "runtime_diagnostics" {
         return api::execute(root, name, arguments);
     }
     let mut event = base(
@@ -252,14 +258,12 @@ pub fn execute(
         invocation.client.as_deref(),
         invocation.request_id.as_deref(),
     );
-    event.tool = Some(
-        if api::is_known_tool(name) {
-            name
-        } else {
-            "unknown_tool"
-        }
-        .into(),
-    );
+    let tool = if api::is_known_tool(name) {
+        name
+    } else {
+        "unknown_tool"
+    };
+    event.tool = Some(tool.into());
     let id = arguments
         .pointer("/input/id")
         .or_else(|| arguments.get("id"))
@@ -306,7 +310,7 @@ pub fn execute(
     }
     record(root, &event);
     let started = Instant::now();
-    let result = api::execute(root, name, arguments);
+    let result = dispatch(root, name, arguments);
     event.timestamp_ms = timestamp();
     event.duration_ms = started.elapsed().as_millis() as u64;
     if let Some(task) = event
@@ -345,14 +349,9 @@ pub fn execute(
             if name == "task_finish" {
                 event.gate_passed = Some(true);
             }
-            event.artifact_digest = value
-                .pointer("/manifest/artifact_digest")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            event.verification_digest = value
-                .pointer("/manifest/verification_digest")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+            let manifest = &value["manifest"];
+            event.artifact_digest = manifest["artifact_digest"].as_str().map(str::to_owned);
+            event.verification_digest = manifest["verification_digest"].as_str().map(str::to_owned);
         }
         Err(error) => {
             event.outcome = "error".into();

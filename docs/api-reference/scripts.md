@@ -8,71 +8,130 @@
 
 - Kind: `function`
 - Visibility: `public`
-- Source: `scripts/validate_pmskill.py:30`
+- Source: `scripts/validate_pmskill.py:31`
 - Signature: `fail(msg: str) -> None`
+
+Stop the structural check at the first violation.
+
+Args:
+    msg: Diagnostic to write to standard output.
+
+Returns:
+    Never returns. Exits with status 1.
 
 ### `scripts.validate_pmskill.read`
 
 - Kind: `function`
 - Visibility: `public`
-- Source: `scripts/validate_pmskill.py:35`
+- Source: `scripts/validate_pmskill.py:44`
 - Signature: `read(path: str | Path) -> str`
+
+Read UTF-8 text from the repository.
+
+Args:
+    path: File name relative to the workspace root.
+
+Returns:
+    Decoded text with line endings normalized.
 
 ### `scripts.validate_pmskill.check_no_mojibake_paths`
 
 - Kind: `function`
 - Visibility: `public`
-- Source: `scripts/validate_pmskill.py:39`
+- Source: `scripts/validate_pmskill.py:56`
 - Signature: `check_no_mojibake_paths() -> None`
+
+Reject repository paths containing known encoding artifacts.
+
+Returns:
+    None. Fails on the first suspicious name.
 
 ### `scripts.validate_pmskill.frontmatter`
 
 - Kind: `function`
 - Visibility: `public`
-- Source: `scripts/validate_pmskill.py:47`
+- Source: `scripts/validate_pmskill.py:69`
 - Signature: `frontmatter(path: Path) -> tuple[dict[str, object], list[str], str]`
+
+Parse the scalar and metadata fields supported by V1 skills.
+
+Args:
+    path: Skill Markdown file to read as UTF-8.
+
+Returns:
+    Parsed fields, ordered top-level keys and original header text. Duplicate keys terminate the check.
 
 ### `scripts.validate_pmskill.check_skills`
 
 - Kind: `function`
 - Visibility: `public`
-- Source: `scripts/validate_pmskill.py:87`
+- Source: `scripts/validate_pmskill.py:119`
 - Signature: `check_skills() -> None`
+
+Check skill counts, invocation roles and visible entry paths.
+
+Returns:
+    None. Terminates on a missing field or a role mismatch.
 
 ### `scripts.validate_pmskill.check_skill_indexes`
 
 - Kind: `function`
 - Visibility: `public`
-- Source: `scripts/validate_pmskill.py:131`
+- Source: `scripts/validate_pmskill.py:168`
 - Signature: `check_skill_indexes() -> None`
+
+Compare shipped skills with bucket indexes and the root README.
+
+Returns:
+    None. Fails if a skill is absent or listed under the wrong role.
 
 ### `scripts.validate_pmskill.check_plugins`
 
 - Kind: `function`
 - Visibility: `public`
-- Source: `scripts/validate_pmskill.py:164`
+- Source: `scripts/validate_pmskill.py:212`
 - Signature: `check_plugins() -> None`
+
+Check the V1 plugin manifests against the ordered public skill paths.
+
+Returns:
+    None. An inconsistent list or a missing skill terminates validation.
 
 ### `scripts.validate_pmskill.check_docs_and_routes`
 
 - Kind: `function`
 - Visibility: `public`
-- Source: `scripts/validate_pmskill.py:177`
+- Source: `scripts/validate_pmskill.py:230`
 - Signature: `check_docs_and_routes() -> None`
+
+Check the required V1 terminology and routing contracts in the skill instructions.
+
+Returns:
+    None. Reports the first missing instruction or reference.
 
 ### `scripts.validate_pmskill.check_evals`
 
 - Kind: `function`
 - Visibility: `public`
-- Source: `scripts/validate_pmskill.py:266`
+- Source: `scripts/validate_pmskill.py:339`
 - Signature: `check_evals() -> None`
+
+Check formal scenarios and their fixture references for each skill.
+
+Returns:
+    None. Unreadable JSON or incomplete scenarios fail validation.
 
 ### `scripts.validate_pmskill.main`
 
 - Kind: `function`
 - Visibility: `public`
-- Source: `scripts/validate_pmskill.py:289`
+- Source: `scripts/validate_pmskill.py:367`
 - Signature: `main() -> None`
+
+Run the V1 repository checks before reporting success.
+
+Returns:
+    None. Validation stops on the first failed contract.
 
 ## `scripts/visual_audit_prototype.py`
 

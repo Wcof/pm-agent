@@ -72,6 +72,159 @@ rule_contract_path: pm/artifacts/prd-auth.rules.json
 "#;
 
 #[test]
+fn same_stem_prose_preserves_independent_contract_on_edit_compile_and_undo() {
+    let project = DocProject::new();
+    let path = "pm/artifacts/spec.md";
+    let rules = "pm/artifacts/spec.rules.json";
+    let original = "# 会员登录\n## [R01] 登录失败锁定\n原文\n## [R02] 隐私条款\n保留原文\n";
+    let independent = "[ {\"id\":\"R01\",\"decision\":\"独立规则\"} ]\n";
+    project.write(path, original);
+    project.write(rules, independent);
+    let check = || {
+        assert_eq!(
+            fs::read(project.root().join(rules)).unwrap(),
+            independent.as_bytes()
+        )
+    };
+    let changed = project.call("doc_edit",json!({"action":"replace_section","path":path,"anchor":"R01","content":"会员输错密码 5 次后锁定 30 分钟。"}));
+    check();
+    assert_eq!(changed["contract_sync"]["synced"], false);
+    assert!(changed["contract_sync"]["warning"].is_string());
+    for (tool, args) in [
+        ("doc_compile_contract", json!({"path":path,"write":true})),
+        (
+            "doc_edit",
+            json!({"path":path,"action":"compile_contract","write":true,"rule_contract_path":rules}),
+        ),
+    ] {
+        let result = project.call(tool, args);
+        assert_eq!(result["written"], false);
+        assert_eq!(result["rule_count"], 0);
+        assert!(
+            result["diagnostics"]
+                .as_array()
+                .is_some_and(|diags| !diags.is_empty())
+        );
+        check();
+    }
+    project.call("doc_edit", json!({"path":path,"action":"undo"}));
+    assert_eq!(
+        fs::read_to_string(project.root().join(path)).unwrap(),
+        original
+    );
+    check();
+    project.call("doc_edit", json!({"path":path,"action":"redo"}));
+    check();
+}
+
+#[test]
+fn same_stem_projection_updates_complete_rules_and_preserves_last_valid_contract() {
+    let project = DocProject::new();
+    let path = "pm/artifacts/spec.md";
+    let rules = project.root().join("pm/artifacts/spec.rules.json");
+    let body = PRD.split_once("### [R02] 登录成功回跳原页面\n").unwrap().1;
+    project.write(path, &format!("## [R02] 登录成功回跳原页面\n{body}"));
+    let compiled = project.call("doc_compile_contract", json!({"path":path,"write":true}));
+    assert_eq!(compiled["written"], true);
+    let replace = |content: &str| {
+        project.call(
+            "doc_edit",
+            json!({"action":"replace_section","path":path,"anchor":"R02","content":content}),
+        )
+    };
+    let changed = replace(&body.replace("登录成功后回到原页面", "登录后保留筛选"));
+    assert_eq!(changed["contract_sync"]["synced"], true);
+    let valid = fs::read(&rules).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&valid).unwrap()[0]["decision"],
+        "登录后保留筛选"
+    );
+    for draft in ["- **decision**: 草稿", "改为普通章节"] {
+        let result = replace(draft);
+        assert_eq!(result["contract_sync"]["synced"], false);
+        assert!(result["contract_sync"]["warning"].is_string());
+        assert_eq!(fs::read(&rules).unwrap(), valid);
+    }
+}
+
+#[test]
+fn same_stem_deleting_last_rule_does_not_publish_an_empty_contract() {
+    let project = DocProject::new();
+    let path = "pm/artifacts/spec.md";
+    let rules = project.root().join("pm/artifacts/spec.rules.json");
+    let body = PRD.split_once("### [R02] 登录成功回跳原页面\n").unwrap().1;
+    project.write(
+        path,
+        &format!("# 登录\n## [R02] 登录成功回跳原页面\n{body}"),
+    );
+    project.call("doc_compile_contract", json!({"path":path,"write":true}));
+    let valid = fs::read(&rules).unwrap();
+    let deleted = project.call(
+        "doc_edit",
+        json!({"path":path,"action":"delete_section","anchor":"R02"}),
+    );
+    assert_eq!(deleted["changed"], true);
+    assert_eq!(deleted["contract_sync"]["synced"], false);
+    assert!(deleted["contract_sync"]["warning"].is_string());
+    assert_eq!(fs::read(&rules).unwrap(), valid);
+    let restored = project.call("doc_edit", json!({"path":path,"action":"undo"}));
+    assert_eq!(restored["contract_sync"]["synced"], true);
+    assert_eq!(fs::read(&rules).unwrap(), valid);
+}
+
+#[test]
+fn same_stem_structured_edit_preserves_changed_or_unreadable_rules() {
+    let project = DocProject::new();
+    let path = "pm/artifacts/prd-auth.md";
+    let rules = "pm/artifacts/prd-auth.rules.json";
+    let body = PRD.split_once("### [R02] 登录成功回跳原页面\n").unwrap().1;
+    project.write(path, PRD);
+    let compiled = project.call("doc_compile_contract", json!({"path":path,"write":true}));
+    let mut independent = compiled["rules"].clone();
+    independent[0]["decision"] = json!("独立修订");
+    for (i, stored) in [independent.to_string(), "[".to_string()]
+        .iter()
+        .enumerate()
+    {
+        project.write(rules, stored);
+        let content = body.replace("登录成功后回到原页面", &format!("登录后跳到第 {i} 页"));
+        let result = project.call(
+            "doc_edit",
+            json!({"path":path,"action":"replace_section","anchor":"R02","content":content}),
+        );
+        assert_eq!(result["changed"], true);
+        assert_eq!(result["contract_sync"]["synced"], false);
+        assert!(result["contract_sync"]["warning"].is_string());
+        assert_eq!(
+            fs::read_to_string(project.root().join(rules)).unwrap(),
+            *stored
+        );
+    }
+}
+
+#[test]
+fn same_stem_independent_rules_are_not_replaced_when_adding_structured_fields() {
+    let project = DocProject::new();
+    let path = "pm/artifacts/spec.md";
+    let rules = "pm/artifacts/spec.rules.json";
+    project.write(path, "## [R02] 隐私条款\n正文\n");
+    let independent = r#"[{"id":"R01","decision":"保留"}]"#;
+    project.write(rules, independent);
+    let body = PRD.split_once("### [R02] 登录成功回跳原页面\n").unwrap().1;
+    let changed = pm_studio::doc::doc_edit_ui(
+        project.root(),
+        &edit(json!({"path":path,"action":"replace_section","anchor":"R02","content":body})),
+    )
+    .unwrap();
+    assert_eq!(changed["contract_sync"]["synced"], false);
+    assert!(changed["contract_sync"]["warning"].is_string());
+    assert_eq!(
+        fs::read_to_string(project.root().join(rules)).unwrap(),
+        independent
+    );
+}
+
+#[test]
 fn doc_projection_read_outline_section_contract_and_m4_verify_hold() {
     let project = DocProject::new();
     project.write("pm/artifacts/prd-auth.md", PRD);
@@ -694,6 +847,34 @@ const V481_SLICE_PRD: &str = r#"# 切片测试 PRD
 "#;
 
 #[test]
+fn board_and_rule_filters_preserve_order_boundaries_and_limits() {
+    let project = DocProject::new();
+    let path = "pm/artifacts/boards.md";
+    let text = V481_SLICE_PRD.replace("用户故事 A 独有内容。", "前缀 XR03 和后缀 R03a 都不是规则编号。\n<!-- pm:board=c.html -->\n<!-- pm:board=a.html -->");
+    project.write(path, &text);
+    let slice = project.call("doc_read",json!({"path":path,"mode":"slice","boards":["a.html","c.html","missing.html"],"rule_ids":["rule:r02-BETA"]}));
+    assert_eq!(
+        slice["available_boards"],
+        json!(["a.html", "c.html", "b.html"])
+    );
+    assert_eq!(slice["unmatched_boards"], json!(["missing.html"]));
+    assert_eq!(slice["matched_sections"][0]["matched_by"], "board+rule");
+    assert_eq!(slice["rule_count"], 2);
+    let contract = project.call(
+        "doc_read",
+        json!({"path":path,"mode":"contract","boards":["c.html","a.html"],"rule_ids":["r01"]}),
+    );
+    assert_eq!(contract["rules"], slice["matched_rules"]);
+    for mode in ["slice", "contract"] {
+        let too_many = project.error(
+            "doc_read",
+            json!({"path":path,"mode":mode,"rule_ids":vec!["R01";33]}),
+        );
+        assert_eq!(too_many["code"], "INVALID_INPUT");
+    }
+}
+
+#[test]
 fn v481_doc_read_slice_returns_only_board_rules_and_global_budget_and_contract_filters() {
     let project = DocProject::new();
     project.write("pm/artifacts/prd-slice.md", V481_SLICE_PRD);
@@ -808,6 +989,9 @@ fn v481_doc_edit_default_auto_syncs_contract_and_sync_contract_false_skips() {
             .join("pm/artifacts/prd-auth.rules.json")
             .is_file()
     );
+    let repeat = project.call("doc_edit",json!({"path":"pm/artifacts/prd-auth.md","action":"replace_section","anchor":"R02","content":first_content}));
+    assert_eq!(repeat["changed"], false);
+    assert_eq!(repeat["entry_count"], edited["entry_count"]);
     let rules_bytes_before =
         fs::read(project.root().join("pm/artifacts/prd-auth.rules.json")).unwrap();
     let skipped = project.call(
@@ -824,6 +1008,143 @@ fn v481_doc_edit_default_auto_syncs_contract_and_sync_contract_false_skips() {
             .unwrap()
             .contains("保留筛选")
     );
+}
+
+#[test]
+fn repeated_headings_keep_anchors_across_explicit_collisions_and_locks() {
+    let project = DocProject::new();
+    let path = "pm/artifacts/retries.md";
+    let hash = pm_studio::contracts::digest("撤单 / 异常处理".as_bytes());
+    let base = format!("sec-{}", &hash[..10]);
+    let text = format!(
+        "# 撤单\n## 异常处理\n### 说明 <!-- pm:locked -->\n保留\n## [{base}-2] 保留编号\n## 异常处理\n可修改\n## [{base}-4] 另一处\n## 异常处理\n末节\n"
+    );
+    project.write(path, &text);
+    let outline = project.call("doc_read", json!({"path":path}));
+    let sections = &outline["sections"];
+    assert_eq!(sections[1]["anchor"], base);
+    assert_eq!(sections[1]["effective_locked"], true);
+    assert_eq!(sections[1]["line_end"], 4);
+    assert_eq!(sections[4]["anchor"], format!("{base}-3"));
+    assert!(sections[4].get("effective_locked").is_none());
+    assert_eq!(sections[6]["anchor"], format!("{base}-5"));
+    let last = project.call(
+        "doc_read",
+        json!({"path":path,"mode":"section","anchor":format!("{base}-5")}),
+    );
+    assert_eq!(last["sections"][0]["content"], "## 异常处理\n末节\n");
+    let error = project.error(
+        "doc_read",
+        json!({"path":path,"mode":"section","anchor":format!("{base}-6")}),
+    );
+    assert_eq!(error["code"], "ANCHOR_NOT_FOUND");
+}
+
+#[test]
+fn nested_table_coordinates_edit_only_the_selected_feature() {
+    let project = DocProject::new();
+    let path = "pm/artifacts/feature-list.md";
+    let text = "# 范围\n| 字段 | 值 |\n|---|---|\n| 状态 | 正常 |\n\n## [items] 功能\n\n| 字段 | 值 |\n|---|---|\n| 备注 | 保留 |\n\n| ID | 端 | 功能 | 关联 |\n|---|---|---|---|\n| F01 | Web | 退款 | story:US01 |\n\n### [story] 故事\n\n| 故事ID | 用户故事 | 验收标准 |\n|---|---|---|\n| US01 | 撤单 | 只退一次 |\n\n## [other] 附录\n| ID | 端 | 功能 |\n|---|---|---|\n| F02 | Web | 排班 |\n";
+    project.write(path, text);
+    let list = project.call("doc_read", json!({"path":path,"mode":"features"}));
+    assert_eq!(list["total_features"], 1);
+    assert_eq!(list["story_anchor"], "story");
+    assert_eq!(list["story_table_index"], 0);
+    assert_eq!(list["stories"][0]["feature_ids"], json!(["F01"]));
+    assert_eq!(list["feature_anchor"], "items");
+    assert_eq!(list["feature_table_index"], 1);
+    project.call("doc_edit", json!({"path":path,"action":"edit_table_cell","anchor":list["feature_anchor"],"table_index":list["feature_table_index"],"row":0,"column":2,"value":"退款复核"}));
+    let updated = project.call("doc_read", json!({"path":path,"mode":"features"}));
+    assert_eq!(updated["features"][0]["name"], "退款复核");
+    let body = fs::read_to_string(project.root().join(path)).unwrap();
+    assert!(body.contains("| 备注 | 保留 |"));
+    assert!(body.contains("| F02 | Web | 排班 |"));
+}
+
+#[test]
+fn bundle_matches_individual_views_after_same_size_rewrite_and_duplicate_anchors() {
+    let project = DocProject::new();
+    let path = "pm/artifacts/returns.md";
+    let mut text = String::from("# 撤单\n## [again] 第一次\n原文\n");
+    for i in 0..20 {
+        text.push_str(&format!("## [step-{i}] 验收\n第 {i} 步\n"));
+    }
+    text.push_str("## [again] 第二次\n同名\n");
+    project.write(path, &text);
+    let first = pm_studio::doc::studio_doc_bundle(project.root(), path).unwrap();
+    assert_eq!(first["diff"]["baseline_created"], true);
+    project.call(
+        "doc_edit",
+        json!({"path":path,"action":"comment_add","anchor":"step-18","text":"核对期限"}),
+    );
+    project.write(path, &text.replace("原文", "新稿"));
+    let next = pm_studio::doc::studio_doc_bundle(project.root(), path).unwrap();
+    assert_ne!(first["file_digest"], next["file_digest"]);
+    assert_eq!(next["diff"]["has_diff"], true);
+    assert_eq!(
+        next["diff"],
+        pm_studio::doc::studio_doc_diff(project.root(), path).unwrap()
+    );
+    assert_eq!(next["sections"][20]["comment_count"], 1);
+    assert_eq!(next["sections"][1], next["sections"][22]);
+    assert!(
+        next["sections"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("新稿")
+    );
+    for mode in ["outline", "contract", "comments", "history"] {
+        assert_eq!(
+            next[mode],
+            project.call("doc_read", json!({"path":path,"mode":mode}))
+        );
+    }
+    let anchors: Vec<_> = next["outline"]["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| &s["anchor"])
+        .collect();
+    let full = json!({"path":path,"mode":"section","anchors":anchors});
+    assert_eq!(project.error("doc_read", full)["code"], "INVALID_INPUT");
+    let mut sections = Vec::new();
+    for chunk in anchors.chunks(16) {
+        let view = project.call(
+            "doc_read",
+            json!({"path":path,"mode":"section","anchors":chunk}),
+        );
+        sections.extend_from_slice(view["sections"].as_array().unwrap());
+    }
+    assert_eq!(next["sections"], json!(sections));
+}
+
+#[test]
+fn frontmatter_handles_crlf_invalid_and_unterminated_headers() {
+    use pm_studio::doc::{document_doc_type, document_template};
+    let project = DocProject::new();
+    let path = "pm/artifacts/header.md";
+    for (text, valid) in [
+        (
+            "---\r\ntemplate: prd-full\r\ndoc_type: prd\r\n---\r\n# 说明\r\n",
+            true,
+        ),
+        ("---\ntemplate: prd-full\ndoc_type: prd\n---", true),
+        (
+            "---\ntemplate: prd-full\ndoc_type: prd\n# 缺少结束标记",
+            false,
+        ),
+        ("---\ntemplate: [\n---\n# 无效", false),
+        ("# 说明\n---\ntemplate: prd-full\n---", false),
+    ] {
+        project.write(path, text);
+        let outline = project.call("doc_read", json!({"path":path}));
+        assert_eq!(
+            document_template(text).as_deref(),
+            valid.then_some("prd-full")
+        );
+        assert_eq!(document_doc_type(text).as_deref(), valid.then_some("prd"));
+        assert_eq!(outline["doc_type"].as_str(), valid.then_some("prd"));
+    }
 }
 
 #[test]
@@ -1634,4 +1955,164 @@ fn v50_wp02_prd_template_board_alias_matching_and_extra_dedup() {
         "{}",
         serde_json::Value::Array(refreshed)
     );
+}
+
+#[test]
+fn a4_managed_doc_edits_require_current_lease_before_writing_or_renewing() {
+    let project = DocProject::new();
+    let file = "pm/artifacts/request.md";
+    let source = "# 局部变更\n\n## [R01] 审批\n原样\n\n## [R02] 排班\n不涉及\n";
+    project.write(file, source);
+    let created = project.call(
+        "workbench_requests",
+        json!({"action":"create", "kind":"doc",
+        "prompt":"修改审批说明", "target":{"file":file, "anchor":"R01"}}),
+    );
+    let request = |action: &str, run: &str| json!({"action":action,"actor":"agent","run_id":run,"id":created["request"]["id"]});
+    let edit_for = |run: &str, anchor: &str| json!({"path":file,"action":"replace_section","anchor":anchor,"run_id":run,"content":"更新审批"});
+    project.call("workbench_requests", request("claim", "old"));
+    let queue = ".pm-studio/workbench/requests.json";
+    let mut state: Value =
+        serde_json::from_slice(&fs::read(project.root().join(queue)).unwrap()).unwrap();
+    state["requests"][0]["lease_expires_at"] = json!(1);
+    project.write(queue, &state.to_string());
+    assert_eq!(
+        project.call("workbench_requests", request("renewByRun", "old"))["renewed"],
+        0
+    );
+    assert_eq!(
+        pm_studio::workbench::requests::renew_doc_lease_by_run(project.root(), "old").unwrap(),
+        0
+    );
+    for action in ["renew", "complete", "reject", "claim"] {
+        assert_eq!(
+            project.error("workbench_requests", request(action, "old"))["code"],
+            "REQUEST_NOT_OWNED"
+        );
+    }
+    assert_eq!(
+        project.error("doc_edit", edit_for("old", "R01"))["code"],
+        "REQUEST_NOT_OWNED"
+    );
+    project.call("workbench_requests", request("claim", "new"));
+    for action in ["renew", "complete", "reject", "release"] {
+        assert_eq!(
+            project.error("workbench_requests", request(action, "old"))["code"],
+            "REQUEST_NOT_OWNED"
+        );
+    }
+    let mut anonymous = edit_for("old", "R01");
+    anonymous.as_object_mut().unwrap().remove("run_id");
+    for edit in [
+        edit_for("old", "R01"),
+        anonymous,
+        edit_for("new", "R02"),
+        json!({"action":"batch","path":file,"run_id":"new","ops":[edit_for("new","R01"),edit_for("new","R02")]}),
+    ] {
+        assert_eq!(project.error("doc_edit", edit)["code"], "REQUEST_NOT_OWNED");
+    }
+    assert_eq!(
+        fs::read_to_string(project.root().join(file)).unwrap(),
+        source
+    );
+    project.call("doc_edit", edit_for("new", "R01"));
+    let written = fs::read_to_string(project.root().join(file)).unwrap();
+    assert!(written.contains("更新审批") && written.contains("不涉及"));
+    project.call("workbench_requests", request("cancel", "new"));
+    assert_eq!(
+        project.error("doc_edit", edit_for("new", "R01"))["code"],
+        "REQUEST_CANCELLED"
+    );
+    assert_eq!(
+        project.error("doc_edit", edit_for("old", "R01"))["code"],
+        "REQUEST_NOT_OWNED"
+    );
+    assert_eq!(
+        project.error("workbench_requests", request("complete", "new"))["code"],
+        "REQUEST_CANCELLED"
+    );
+    assert_eq!(
+        fs::read_to_string(project.root().join(file)).unwrap(),
+        written
+    );
+    let unrelated = json!({"path":file,"action":"replace_section","anchor":"R02","content":"普通修改不需要派单"});
+    assert_eq!(project.call("doc_edit", unrelated)["changed"], true);
+}
+
+#[test]
+fn a4_claim_prevents_direct_and_previously_prepared_replacement() {
+    let project = DocProject::new();
+    let file = "pm/artifacts/managed.md";
+    let original = "# 接管\n\n## [R01] 审批\n原稿\n";
+    project.write(file, original);
+    let revision = project.call("project_open", json!({}))["revision"].clone();
+    let proposal = |op: &str, auto: bool| json!({"operation_id":op,"expected_revision":revision,"records":[],"reason":"测试整份覆盖","artifacts":[{"path":file,"content":"# 已覆盖"}],"auto_apply":auto});
+    project.call("changes_prepare", proposal("earlier", false));
+    let req = project.call("workbench_requests",json!({"action":"create","kind":"doc","prompt":"更新审批","target":{"file":file,"anchor":"R01"}}));
+    project.call(
+        "workbench_requests",
+        json!({"action":"claim","id":req["request"]["id"],"run_id":"active","actor":"worker"}),
+    );
+    assert_eq!(
+        project.error("changes_prepare", proposal("overwrite", true))["code"],
+        "REQUEST_NOT_OWNED"
+    );
+    assert_eq!(
+        project.error(
+            "changes_apply",
+            json!({"operation_id":"late","expected_revision":revision,"input":{"id":"earlier"}})
+        )["code"],
+        "REQUEST_NOT_OWNED"
+    );
+    assert_eq!(
+        fs::read_to_string(project.root().join(file)).unwrap(),
+        original
+    );
+}
+
+const NOTICE: &str = "# 门店服务说明
+
+## [intro] 服务说明
+请在服务台查看详清。
+
+## [period] 售后期限
+签收后 7 天内可申请退货，第 8 天起不受理。
+";
+
+#[test]
+fn remediation_g1_notice_preserves_bytes_outside_the_edit() {
+    let p = DocProject::new();
+    let path = "pm/artifacts/service.md";
+    p.write(path, NOTICE);
+    p.call("doc_edit",json!({"path":path,"action":"replace_section","anchor":"intro","content":"## [intro] 服务说明
+请在服务台查看详情。"}));
+    let copy = NOTICE.replace("详清", "详情");
+    assert_eq!(fs::read_to_string(p.root().join(path)).unwrap(), copy);
+    p.call("doc_edit",json!({"path":path,"action":"replace_section","anchor":"period","content":"签收后 15 天内可申请退货，第 16 天起不受理。"}));
+    assert_eq!(
+        fs::read_to_string(p.root().join(path)).unwrap(),
+        copy.replace("7 天", "15 天").replace("8 天", "16 天")
+    );
+}
+
+#[test]
+fn remediation_g1_notice_needs_a_current_local_diff_to_exempt() {
+    let p = DocProject::new();
+    let path = "pm/artifacts/service.md";
+    p.write(path, NOTICE);
+    let impact = |anchor: &str| {
+        p.call(
+            "change_impact",
+            json!({"doc_path":path,"anchor":anchor,"change_kind":"ui_only"}),
+        )["review_policy"]["state"]
+            .clone()
+    };
+    assert_eq!(impact("intro"), "unknown");
+    p.call("doc_edit",json!({"path":path,"action":"replace_section","anchor":"intro","content":"请在服务台查看详情。","summary":"更正错字"}));
+    assert_eq!(impact("intro"), "exempt");
+    assert_ne!(impact("period"), "exempt");
+    p.call("doc_edit",json!({"path":path,"action":"replace_section","anchor":"period","content":"签收后 15 天内可申请退货，第 16 天起不受理。","summary":"更正错字"}));
+    assert_eq!(impact("period"), "pending_review");
+    p.write(path, NOTICE);
+    assert_ne!(impact("intro"), "exempt");
 }

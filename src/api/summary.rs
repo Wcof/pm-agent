@@ -1,7 +1,31 @@
 use crate::{contracts::StudioResult, workspace::Workspace};
 use serde_json::{Value, json};
 
-pub(super) fn project_open_summary(workspace: &Workspace) -> StudioResult<Value> {
+pub(super) fn project_open_summary(
+    root: &std::path::Path,
+    input: super::OpenInput,
+) -> StudioResult<Value> {
+    let budget = input.context_budget.unwrap_or(2000);
+    if !(256..=20000).contains(&budget)
+        || (input.query.is_none() && input.context_budget.is_some())
+        || input.query.as_ref().is_some_and(|q| {
+            input.initialize.is_some() || q.trim().is_empty() || q.chars().count() > 512
+        })
+    {
+        return Err(crate::contracts::StudioError::new(
+            "INVALID_INPUT",
+            "开局查询参数无效",
+            "已有项目使用 1–512 字符 query，可选 context_budget 256–20000。初始化请单独调用",
+        ));
+    }
+    if let Some(config) = input.initialize {
+        return Ok(serde_json::to_value(Workspace::initialize(root, config)?)?);
+    }
+    let workspace = &Workspace::open_readonly(root)?;
+    let current = workspace.snapshot()?;
+    let revision = &current.revision;
+    let mut snapshot = serde_json::to_value(&current)?;
+    let mut doc_count = 0;
     let artifact_root = workspace.data_path("artifacts");
     let prefix = format!("{artifact_root}/");
     let mut docs = Vec::new();
@@ -20,8 +44,11 @@ pub(super) fn project_open_summary(workspace: &Workspace) -> StudioResult<Value>
         {
             continue;
         }
-        if path.to_ascii_lowercase().ends_with(".md") && docs.len() < 12 {
-            docs.push(path.clone());
+        if path.to_ascii_lowercase().ends_with(".md") {
+            doc_count += 1;
+            if docs.len() < 12 {
+                docs.push(path.clone());
+            }
         }
         let small_markdown = path.to_ascii_lowercase().ends_with(".md")
             && std::fs::metadata(workspace.root().join(&path))
@@ -62,27 +89,35 @@ pub(super) fn project_open_summary(workspace: &Workspace) -> StudioResult<Value>
         })
         .unwrap_or(0);
     let mut active_tasks = Vec::new();
+    let mut active_task_count = 0;
+    let mut issues = Vec::new();
+    let mut issue_count = 0;
     for path in workspace.files(".pm-studio/runs")? {
-        if active_tasks.len() >= 8 {
-            break;
-        }
-        if !path.ends_with(".json") {
-            continue;
-        }
-        let Ok(text) = workspace.read(&path) else {
+        let Some(id) = path
+            .strip_prefix(".pm-studio/runs/")
+            .and_then(|p| p.strip_suffix(".json"))
+        else {
             continue;
         };
-        let Ok(task) = serde_json::from_str::<Value>(&text) else {
-            continue;
-        };
-        if task["status"] != "running" {
-            continue;
+        match crate::workflow::read_task(workspace, id) {
+            Ok(task) if task.status == crate::workflow::TaskStatus::Running => {
+                active_task_count += 1;
+                if active_tasks.len() < 8 {
+                    let mut item = json!({"id":task.id,"stage":task.stage,"change_tier":task.contract.change_tier});
+                    if let Some(run) = task.contract.run_id {
+                        item["run_id"] = json!(run);
+                    }
+                    active_tasks.push(item);
+                }
+            }
+            Err(e) => {
+                issue_count += 1;
+                if issues.len() < 8 {
+                    issues.push(json!({"path":path,"code":e.code}));
+                }
+            }
+            _ => {}
         }
-        active_tasks.push(json!({
-            "id": task["id"],
-            "stage": task["stage"],
-            "change_tier": task["contract"].get("change_tier").and_then(Value::as_str).unwrap_or("full_delivery"),
-        }));
     }
     let prototype_dir_count = prototype_dirs.len();
     let prototype_dir_list = prototype_dirs.into_iter().take(8).collect::<Vec<_>>();
@@ -92,6 +127,18 @@ pub(super) fn project_open_summary(workspace: &Workspace) -> StudioResult<Value>
         "pending_requests": pending_requests,
         "active_tasks": active_tasks,
     });
+    if doc_count > docs.len()
+        || active_task_count > active_tasks.len()
+        || issue_count > 0
+        || prototype_dir_count > prototype_dir_list.len()
+    {
+        summary["doc_count"] = json!(doc_count);
+        summary["active_task_count"] = json!(active_task_count);
+        summary["prototype_dir_count"] = json!(prototype_dir_count);
+        summary["task_read_issues"] = json!({"total":issue_count,"items":issues});
+        summary["truncated"] = json!(true);
+        summary["read_more"] = json!({"tasks":{"tool":"task_list","arguments":{"status":"running"}},"artifacts":artifact_root});
+    }
     if let Some(features) = features_summary {
         summary["features"] = features;
     }
@@ -114,13 +161,39 @@ pub(super) fn project_open_summary(workspace: &Workspace) -> StudioResult<Value>
             &prototype_dir_list
         )?);
     }
-    if let Some(decisions) = decisions_summary(workspace) {
+    let handoff = crate::memory::local::handoff(workspace);
+    if handoff["requires_local_review"] == true {
+        summary["handoff"] = handoff;
+    }
+    let records = crate::memory::records(workspace);
+    if let Some(query) = input.query {
+        let inventory = records.as_ref().map_err(Clone::clone)?;
+        let context = crate::memory::retrieval::from_records(
+            workspace,
+            inventory,
+            &query,
+            8,
+            budget,
+            &[],
+            false,
+        )?;
+        let methods = crate::capabilities::search_with_steps(&query, 3, true)?;
+        snapshot["focus"] = json!({"query":query,"context":crate::workflow::brief_context(context),"methods":methods});
+    }
+    if let Ok(inventory) = &records {
+        let overview = crate::memory::retrieval::overview(inventory);
+        if overview["total"] != 0 {
+            summary["memory"] = overview;
+        }
+    }
+    if let Some(decisions) = decisions_summary(records) {
         summary["decisions"] = decisions;
     }
     if let Some(adoption) = crate::adoption::summary_for_workspace(workspace) {
         summary["adoption"] = adoption;
     }
-    Ok(summary)
+    snapshot["summary"] = crate::recovery::with_summary(summary, workspace.root(), revision);
+    Ok(snapshot)
 }
 
 fn decision_rank(card: &crate::memory::DecisionCard) -> u8 {
@@ -139,9 +212,11 @@ fn decision_rank(card: &crate::memory::DecisionCard) -> u8 {
 }
 
 /// v5.1 WP1：开局总览的决策分级摘要；无 decision_card 的老项目不附加该键。
-fn decisions_summary(workspace: &Workspace) -> Option<Value> {
+fn decisions_summary(
+    records: StudioResult<std::collections::BTreeMap<String, crate::memory::ContextHit>>,
+) -> Option<Value> {
     use crate::memory::{DecisionCardStatus as Status, DecisionLevel as Level};
-    let inventory = match crate::memory::records(workspace) {
+    let inventory = match records {
         Ok(inventory) => inventory,
         Err(error) => {
             return Some(json!({

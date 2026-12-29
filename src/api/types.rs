@@ -37,6 +37,10 @@ pub fn trace_context(arguments: &Value) -> StudioResult<Option<RunTrace>> {
 #[serde(deny_unknown_fields)]
 pub struct OpenInput {
     pub initialize: Option<ProjectConfig>,
+    #[schemars(length(min = 1, max = 512))]
+    pub query: Option<String>,
+    #[schemars(range(min = 256, max = 20000))]
+    pub context_budget: Option<usize>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -45,6 +49,18 @@ pub struct SearchInput {
     pub query: String,
     pub limit: usize,
     pub budget: usize,
+    #[serde(default)]
+    pub include_personal: bool,
+    #[serde(default)]
+    pub include_history: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContextReadInput {
+    pub id: String,
+    #[serde(default)]
+    pub check_original: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -58,6 +74,8 @@ pub struct IdInput {
 pub struct MethodSearch {
     pub query: String,
     pub limit: usize,
+    #[serde(default, skip_serializing_if = "crate::contracts::is_false")]
+    pub include_steps: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -140,6 +158,12 @@ pub struct ChangesInput {
     pub reason: String,
     #[serde(default)]
     pub records: Vec<KnowledgeRecord>,
+    /// 新知识编号到单层业务模块名的映射。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub modules: std::collections::BTreeMap<String, String>,
+    /// 只允许独立、已获分享授权的摘录，须显式 auto_apply。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adoption: Option<memory::provenance::Adoption>,
     #[serde(default)]
     pub artifacts: Vec<FileChange>,
     /// true 时直接走 M1 事务原子提交，不残留 prepared 文件；默认 false 保持两步兼容。
@@ -319,7 +343,7 @@ pub struct ToolCallInput {
     pub arguments: Option<Value>,
 }
 
-/// Schema 与分发从同一个请求枚举生成（41 个标准工具），避免两份接口定义漂移。
+/// Schema 与分发从同一个请求枚举生成（42 个标准工具），避免两份接口定义漂移。
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "tool",
@@ -350,20 +374,20 @@ pub enum Request {
     ProjectPromote(Mutation<crate::workspace::migration::PromoteInput>),
     /// 打开本地工作区（首次传 initialize，已有项目传 null）。
     ProjectOpen(OpenInput),
-    /// 按目标检索项目与个人知识。
+    /// 按业务关系查项目知识，可选历史或已授权个人参考。
     ContextSearch(SearchInput),
     /// 按稳定 ID 读取完整知识与来源。
-    ContextRead(IdInput),
-    /// 按目标搜索方法摘要。
+    ContextRead(ContextReadInput),
+    /// 按需求找产品方法，include_steps 可附首选方法的业务步骤。
     MethodSearch(MethodSearch),
     /// 读取指定方法及固定版本材料。
     MethodRead(MethodRead),
     /// 创建任务并检索内部知识，随后 task_resume。
     TaskStart(Mutation<StartInput>),
-    /// 读取任务、过期输入与逐项交付状态。
-    TaskResume(IdInput),
-    /// 列出持久任务，换会话时按稳定 ID 接续。
-    TaskList(Empty),
+    /// 接续任务，view=brief 按需展开历史；context_budget 限制来源正文字符数。
+    TaskResume(crate::workflow::ResumeInput),
+    /// 按状态分页查任务，默认 50 项，按 next_offset 继续读取。
+    TaskList(crate::workflow::ListInput),
     /// 保存当前阶段真实结果与综合结构。
     TaskCheckpoint(Mutation<CheckpointInput>),
     /// 修订目标或范围并使旧阶段失效。
@@ -410,4 +434,29 @@ pub enum Request {
     PmToolSearch(ToolSearchInput),
     /// 按名调用目录中的任意共享工具（arguments 为原工具参数，可自动透传 _trace）。
     PmToolCall(ToolCallInput),
+    /// 通过受信 MCP 表单请人作答或签收。只指定对象与范围，禁止代答。
+    HumanReview(super::review::Selection),
+}
+
+/// 派单写入沿用调用信封，不允许通过嵌套参数改换身份。
+pub(super) fn bind_edit_run(name: &str, args: &mut Value, trace: &RunTrace) -> StudioResult<()> {
+    let target = match name {
+        "doc_edit" => Some(args),
+        "design_edit" => args.get_mut("change"),
+        _ => None,
+    };
+    if let Some(fields) = target.and_then(Value::as_object_mut) {
+        if fields
+            .get("run_id")
+            .is_some_and(|v| !v.is_null() && v != &trace.run_id)
+        {
+            return Err(crate::contracts::StudioError::new(
+                "INVALID_TRACE",
+                &trace.run_id,
+                "编辑与调用必须使用同一运行身份",
+            ));
+        }
+        fields.insert("run_id".into(), Value::String(trace.run_id.clone()));
+    }
+    Ok(())
 }

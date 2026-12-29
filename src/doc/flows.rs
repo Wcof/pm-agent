@@ -1,7 +1,7 @@
 use super::*;
 use crate::contracts::StudioResult;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn mermaid_code_blocks(text: &str) -> Vec<(usize, usize, String)> {
     let lines = text.split('\n').collect::<Vec<_>>();
@@ -87,19 +87,44 @@ pub(super) fn flow_diagram_type(code: &str) -> (&'static str, &'static str) {
     }
 }
 
+// Only explicitly annotated nodes are addressable. The display index can change on reorder.
+fn bindings(code: &str, anchor: &str, explicit: bool) -> Vec<Value> {
+    let identifiers: BTreeSet<_> = code
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.starts_with("%%"))
+        .flat_map(|s| s.split(|c: char| !(c.is_alphanumeric() || c == '_')))
+        .filter(|s| !s.is_empty())
+        .collect();
+    code.lines().enumerate().filter_map(|(line,raw)| {
+        let mut items=raw.trim().strip_prefix("%%")?.trim().strip_prefix("pm:node=")?.split_whitespace();
+        let id=items.next()?;
+        let mut node=json!({"id":id, "key":format!("{anchor}:{id}"), "line":line+1, "exists":identifiers.contains(id),"stable":explicit});
+        for pair in items {
+            if let Some((k,v))=pair.split_once('=') && matches!(k,"features"|"rules"|"boards"|"stories") {
+                node[k]=json!(super::features::split_link_values(v));
+            }
+        }
+        Some(node)
+    }).collect()
+}
+
 pub(super) fn doc_read_flows(path: &str, file_digest: &str, text: &str, doc: &ParsedDoc) -> Value {
+    let diagrams = flow_diagrams(text, doc);
+    json!({
+        "path": norm(path),
+        "file_digest": file_digest,
+        "mode": "flows",
+        "total_diagrams": diagrams.len(),
+        "diagrams": diagrams,
+    })
+}
+
+pub(super) fn flow_diagrams(text: &str, doc: &ParsedDoc) -> Vec<Value> {
     let blocks = mermaid_code_blocks(text);
     let mut diagrams = Vec::new();
     for (index, (start, end, code)) in blocks.into_iter().enumerate() {
-        let mut owner: Option<usize> = None;
-        for (section_index, section) in doc.sections.iter().enumerate() {
-            if section.start <= start
-                && start < section.end
-                && owner.is_none_or(|old| doc.sections[old].start < section.start)
-            {
-                owner = Some(section_index);
-            }
-        }
+        let owner = doc.section_at(start);
         let (title, anchor, heading_line, section_text_value) = match owner {
             Some(section_index) => (
                 doc.sections[section_index].title.clone(),
@@ -124,7 +149,11 @@ pub(super) fn doc_read_flows(path: &str, file_digest: &str, text: &str, doc: &Pa
             .into_iter()
             .collect::<Vec<_>>();
         let (diagram_type, diagram_label) = flow_diagram_type(&code);
+        let stable = owner.is_some_and(|i| doc.sections[i].explicit);
+        let nodes = bindings(&code, &anchor, stable);
         diagrams.push(json!({
+            "flow_id":stable.then_some(&anchor), "nodes":nodes,
+            "granularity":if stable && !nodes.is_empty(){"node"}else{"section"},
             "id": format!("flow-{}", index + 1),
             "index": index,
             "title": title,
@@ -139,13 +168,7 @@ pub(super) fn doc_read_flows(path: &str, file_digest: &str, text: &str, doc: &Pa
             "stories": stories,
         }));
     }
-    json!({
-        "path": norm(path),
-        "file_digest": file_digest,
-        "mode": "flows",
-        "total_diagrams": diagrams.len(),
-        "diagrams": diagrams,
-    })
+    diagrams
 }
 
 pub(super) fn section_text(doc: &ParsedDoc, index: usize) -> String {
@@ -202,11 +225,23 @@ pub(super) fn rule_token_matches(rule_id: &str, token: &str) -> bool {
     id == token || id.split('-').next() == Some(token.as_str())
 }
 
-pub(super) fn contains_rule_token(text: &str, rule_id: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    let id = rule_id.to_ascii_lowercase();
-    let short = id.split('-').next().unwrap_or(&id);
-    [id.as_str(), short].into_iter().any(|token| {
+pub(super) fn requested_rules(doc: &ParsedDoc, tokens: &[String]) -> BTreeSet<String> {
+    if tokens.is_empty() {
+        return BTreeSet::new();
+    }
+    let wanted: BTreeSet<_> = tokens.iter().map(|t| normalize_rule_token(t)).collect();
+    doc.rules
+        .iter()
+        .filter_map(|rule| rule["id"].as_str())
+        .map(str::to_ascii_lowercase)
+        .filter(|id| wanted.contains(id) || wanted.contains(id.split('-').next().unwrap_or(id)))
+        .collect()
+}
+
+// 由调用方按章节统一转成 ASCII 小写，避免每条规则都复制一份正文。
+pub(super) fn contains_rule_token(lower: &str, id: &str) -> bool {
+    let short = id.split('-').next().unwrap_or(id);
+    [id, short].into_iter().any(|token| {
         token.len() >= 3
             && lower.match_indices(token).any(|(start, _)| {
                 let before = lower[..start].chars().next_back();
@@ -215,6 +250,17 @@ pub(super) fn contains_rule_token(text: &str, rule_id: &str) -> bool {
                     && after.is_none_or(|c| !c.is_ascii_alphanumeric())
             })
     })
+}
+
+pub(super) fn referenced_rules<'a>(
+    doc: &'a ParsedDoc,
+    content: &str,
+) -> impl Iterator<Item = &'a str> {
+    let lower = content.to_ascii_lowercase();
+    doc.rules
+        .iter()
+        .filter_map(|rule| rule["id"].as_str())
+        .filter(move |id| contains_rule_token(&lower, &id.to_ascii_lowercase()))
 }
 
 pub(super) fn explicit_board_bindings(text: &str) -> Vec<String> {
@@ -242,12 +288,13 @@ pub(super) fn board_bound_sections(doc: &ParsedDoc) -> Vec<(usize, Vec<String>)>
         .collect()
 }
 
-pub(super) fn available_boards(doc: &ParsedDoc) -> Vec<String> {
+pub(super) fn available_boards(bound: &[(usize, Vec<String>)]) -> Vec<String> {
     let mut boards = Vec::new();
-    for (_, found) in board_bound_sections(doc) {
+    let mut seen = BTreeSet::new();
+    for (_, found) in bound {
         for board in found {
-            if !boards.contains(&board) {
-                boards.push(board);
+            if seen.insert(board) {
+                boards.push(board.clone());
             }
         }
     }
@@ -269,10 +316,10 @@ pub(super) fn matched_rule_objects(doc: &ParsedDoc, ids: &BTreeSet<String>) -> V
 pub(super) fn slice_section_value(
     doc: &ParsedDoc,
     index: usize,
+    content: &str,
     boards: &[String],
     matched_by: &str,
 ) -> Value {
-    let content = section_text(doc, index);
     json!({
         "anchor": doc.sections[index].anchor,
         "title": doc.sections[index].title,
@@ -286,17 +333,29 @@ pub(super) fn slice_section_value(
     })
 }
 
-pub(super) fn global_section_slice(doc: &ParsedDoc) -> (Vec<Value>, bool) {
+pub(super) fn global_section_slice(
+    doc: &ParsedDoc,
+    bound: &[(usize, Vec<String>)],
+) -> (Vec<Value>, bool) {
     // 给 JSON 包装留出余量，保证调用方按序列化串量也 ≤ 4,000 字符。
     const LIMIT: usize = 3_600;
-    let candidates: Vec<usize> = (0..doc.sections.len())
+    let candidates = (0..doc.sections.len())
         .filter(|index| doc.sections[*index].level == 2)
-        .filter(|index| explicit_board_bindings(&section_text(doc, *index)).is_empty())
-        .collect();
+        .filter(|index| bound.binary_search_by_key(index, |(i, _)| *i).is_err());
     let mut out = Vec::new();
     let mut used = 2usize;
     let mut truncated_any = false;
     for index in candidates {
+        // 即使空预览也要容纳这些字段。当前标题过长时仍给后面的短标题留机会。
+        const MIN_BYTES: usize = br#"{"anchor":"","title":"","line_start":0,"line_end":0,"char_count":0,"content":"","truncated":true}"#.len();
+        if used + MIN_BYTES >= LIMIT {
+            return (out, true);
+        }
+        let section = &doc.sections[index];
+        if used + MIN_BYTES + section.anchor.len() + section.title.len() >= LIMIT {
+            truncated_any = true;
+            continue;
+        }
         let full = section_text(doc, index);
         let total_chars = full.chars().count();
         let mut take = total_chars.min(320);
@@ -332,16 +391,20 @@ pub(super) fn global_section_slice(doc: &ParsedDoc) -> (Vec<Value>, bool) {
     (out, truncated_any)
 }
 
-pub(super) fn section_json(doc: &ParsedDoc, index: usize, comments: &Value, full: bool) -> Value {
+pub(super) fn section_json(
+    doc: &ParsedDoc,
+    index: usize,
+    counts: &BTreeMap<&str, usize>,
+    full: bool,
+) -> Value {
     let section = &doc.sections[index];
-    let content = doc.lines[section.start..section.end].join("\n");
-    let comment_count = comments["comments"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|comment| comment["anchor"].as_str() == Some(section.anchor.as_str()))
-        .count();
+    let lines = &doc.lines[section.start..section.end];
+    let comment_count = counts
+        .get(section.anchor.as_str())
+        .copied()
+        .unwrap_or_default();
     if full {
+        let content = lines.join("\n");
         return json!({
             "anchor": section.anchor,
             "explicit": section.explicit,
@@ -365,7 +428,9 @@ pub(super) fn section_json(doc: &ParsedDoc, index: usize, comments: &Value, full
     map.insert("title".into(), json!(section.title));
     map.insert("line_start".into(), json!(section.start + 1));
     map.insert("line_end".into(), json!(section.end));
-    map.insert("char_count".into(), json!(content.chars().count()));
+    let chars = lines.iter().map(|line| line.chars().count()).sum::<usize>()
+        + lines.len().saturating_sub(1);
+    map.insert("char_count".into(), json!(chars));
     if section.explicit != section.is_rule {
         map.insert("explicit".into(), json!(section.explicit));
     }

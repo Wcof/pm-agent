@@ -16,15 +16,13 @@ pub(super) fn doc_edit_impl(root: &Path, input: &DocEditInput, ui: bool) -> Stud
         ));
     }
     let workspace = Workspace::open(&root)?;
+    let _lease = if ui {
+        None
+    } else {
+        crate::workbench::requests::guard_doc_edit(&root, input)?
+    };
     let dir = sidecar_dir(&root, &input.path)?;
-    let result = doc_edit_locked(&workspace, &dir, input, ui);
-    drop(workspace);
-    if result.is_ok()
-        && let Some(run_id) = input.run_id.as_deref()
-    {
-        let _ = crate::workbench::requests::renew_doc_lease_by_run(&root, run_id);
-    }
-    result
+    doc_edit_locked(&workspace, &dir, input, ui)
 }
 
 pub(super) fn doc_edit_locked(
@@ -41,6 +39,7 @@ pub(super) fn doc_edit_locked(
             workspace,
             &revision,
             &input.path,
+            &text,
             content,
             history,
             ui || input.sync_contract != Some(false),
@@ -342,6 +341,8 @@ pub(super) fn doc_edit_locked(
         (new_text, changed)
     };
 
+    // 原稿逐字相同时仍可补齐缺失的规则契约。重复提交不增加编辑历史，也不替换现有契约。
+    let mut changed = changed;
     let contract_sync = if changed {
         let mut entry = history_entry(
             &text,
@@ -383,6 +384,23 @@ pub(super) fn doc_edit_locked(
             )?;
         }
         save(&new_text, &mut history)?
+    } else if (ui || input.sync_contract != Some(false))
+        && let Ok((info, contract)) = contract::project_contract(
+            workspace,
+            &DocCompileContractInput {
+                path: input.path.clone(),
+                write: None,
+                rule_contract_path: None,
+            },
+            &text,
+        )
+        && info["fatal"] == false
+        && info["rule_count"] != 0
+        && !workspace.exists(&contract.path)?
+    {
+        let result = save(&text, &mut history)?;
+        changed = result["synced"] == true;
+        result
     } else {
         no_contract_sync()
     };
@@ -403,13 +421,14 @@ pub(super) fn doc_edit_locked(
 
 pub fn doc_edit(root: &Path, input: &DocEditInput) -> StudioResult<Value> {
     if input.action == "compile_contract" {
-        return doc_compile_contract(
+        return contract::compile_for_run(
             root,
             &DocCompileContractInput {
                 path: input.path.clone(),
                 write: input.write,
                 rule_contract_path: input.rule_contract_path.clone(),
             },
+            input.run_id.as_deref(),
         );
     }
     doc_edit_impl(root, input, false)

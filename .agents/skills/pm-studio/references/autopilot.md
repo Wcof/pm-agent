@@ -48,7 +48,7 @@
 - L2：至少 2 个 options，`recommended` 与 `proceeded_with` 必填。
 - L3：至少 2 个 options，`blocking:true` 且 `proceeded_with:null`。
 - `decision_card.status` 初始只能是 `logged`（L1）或 `open`（L2/L3）。
-- **红线**：严禁写 `status:"answered"`、`answer`、`answer_note`、`answered_by:"human"`、`answered_at`——那些是工作台人类作答专用，AI 写入会被 `DECISION_ANSWER_REQUIRES_HUMAN` 拒绝。
+- **红线**：严禁写 `status:"answered"`、`answer`、`answer_note`、`answered_by:"human"`、`answered_at`——那些是受信人工入口专用，AI 写入会被 `DECISION_ANSWER_REQUIRES_HUMAN` 拒绝。
 
 ## 接续与推进：先读 `project_open(initialize:null).summary.decisions`
 
@@ -73,7 +73,7 @@
 
 ## 处理人类答案（v5.2 R3）
 
-- 接续先看 `project_open(initialize:null).summary.decisions.pending_apply`；`pending_apply > 0` 时不得宣称本轮完成（A1 收尾关卡会以 `AUTOPILOT_ANSWERS_UNAPPLIED` 拒绝）。
+- 接续先看 `project_open(initialize:null).summary.decisions.pending_apply`；`pending_apply > 0` 时核对关联范围，相关答案未落实不得宣称本轮完成（A1 收尾关卡会以 `AUTOPILOT_ANSWERS_UNAPPLIED` 拒绝）。
 - `items[]` 中 `needs_apply:true` 的卡（`status:"answered"` 且 `applied_at` 尚未回写）：按 `impact_scope` 调 `change_impact`，完成对应页面 / 章节 / 规则的修改后复验。
 - 用 `changes_prepare` 原样带回整张卡，只补 `applied_at`（毫秒时间戳）与 `applied_note`（≤500 字，说明改了哪些页面 / 章节 / 规则），其余字段一字不动；未作答的卡不能写这两个字段（`INVALID_DECISION_CARD`）。
 - 人类改选后 `applied_at` / `applied_note` 会被清空，需要按新答案重新处理。
@@ -85,10 +85,13 @@
 - 复盘/纠正必须绑定真实反馈、作答或失败用例、对象、版本与实际日期；无依据先列为候选，不能替用户采纳；旧记录仍可读，不批量改写旧来源。
 - 功能纠正绑定对象、规则与反例；项目偏好限定范围与例外（删除按钮不等于全项目取消功能）。后续无关修改不得恢复删除项，有语义冲突再问。
 - 取回按本轮功能、规则、依赖/替代关系走，关键词只做补充发现；更名沿稳定关系，不靠文本相似合并不同业务。区分「已保存、已命中、已采用、已复验」；只做项目内复用，不自动写个人库。
-- 工作台复盘表单与 `studio-retro-record` 可传 `target`（功能／规则／产物记录 ID），同文不同对象分别保存、不合并。状态入口：`studio-retro-state`（adopt/verify/revoke/supersede，verify 必须引用当前通过复验的 `artifact:<id>` 或 `case:<id>`）与 `studio-retro-supersede`（旧记录标已替代并保留历史事件）。已撤销或被替代的记录不会因重复提交重新生效；`task_resume.autopilot.correction_states` 给出可读状态。
+- 工作台复盘表单与 `studio-retro-record` 可传 `target`（功能／规则／产物记录 ID），同文不同对象分别保存、不合并。状态入口：`studio-retro-state`（adopt/verify/revoke/supersede，verify 必须引用当前通过复验的 `artifact:<id>` 或 `case:<id>`）与 `studio-retro-supersede`（旧记录标已替代并保留历史事件）。已撤销或被替代的记录不会因重复提交重新生效；`task_resume.autopilot.correction_states` 给出可读状态。限定引用优先用 `case:<artifact-id>:<id>`。
 
 ## 自主交付收尾（v5.2 DSH-05b / 05c）
 
+- 缩减范围时，核对人实际选中的答案能否明确处置完整条目。建议选项直写「撤单明细导出延期」或「撤单明细导出延期到二期」。待评估、提问、附条件的安排和未选的选项均不构成同意。无法识别的表述保留原承诺，回查决定。
 - 交付摘要固定写在 `<data>/artifacts/deliveries/<run_id>.md`，frontmatter 含 `template: run-report`、`run_id`（与文件名、合同一致）与 `task_id`（与本任务一致），正文六节齐全。经 `changes_prepare.artifacts` 走同一 M1 事务。旧轮或路径不符的摘要不能冒用（`AUTOPILOT_REPORT_INVALID`）。
-- `contract.autopilot=true` 的任务在 `task_finish` 前必须同时满足：本轮范围与交付物可核；本轮相关的已答卡已回写 `applied_at` / `applied_note` 并复验；同轮 run-report 存在且结构与关联有效；已登记检查绑定当前内容与验证契约；本轮有效评审与重大问题处置通过。
+- `contract.autopilot=true` 的任务在 `task_finish` 前必须同时满足：本轮范围与交付物可核；本轮相关的已答卡已回写 `applied_at` / `applied_note` 并复验；同轮 run-report 存在且结构与关联有效；已登记检查绑定当前内容与验证契约；按整次委托核定评审 B，命中时须有有效评审与重大问题处置。原始依据、同一委托拆分与修订前的目标一并核对。单文件金额、期限或权限变更也应审。影响不明待核实，不能从局部标签推导免审。
 - 失败码：`AUTOPILOT_IDENTITY_REQUIRED`、`AUTOPILOT_REPORT_MISSING`、`AUTOPILOT_REPORT_INVALID`、`AUTOPILOT_ANSWERS_UNAPPLIED`。`task_resume.completion_issues` 与 `hook.mjs --task` 用同一份领域结论；`task_resume.autopilot` 给出 `report`（ok/missing/invalid）、`pending_answers`（本轮相关未处理）与 `unverified_answers`（关系无法判定，列为待核实，不以全局计数阻断）。
+
+同一委托拆分的子任务用 `parent_id` 关联。未结交付任务引用同一条用户委托时也合并核查，独立新需求应保留自己的来源。未结委托沿原任务接续，评审次数合并，改运行编号不能重置。可先登记试作原型或规格，提前提交 `delivery` 检查点，随后补齐所需研究、综合与验证。重复提交决定沿用同一答案。只对受影响分支暂停，整轮仍有本期缺口时报告部分完成。

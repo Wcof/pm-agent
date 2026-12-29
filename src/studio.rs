@@ -2,10 +2,14 @@
 use crate::{
     contracts::{StudioError, StudioResult},
     delivery, memory, observability, workflow,
-    workspace::{Workspace, checked_path},
+    workspace::{ArtifactDigests, Workspace, checked_path},
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, path::Path, process::Command};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    process::Command,
+};
 
 pub fn launch(root: &Path, flags: &[String], explicit: bool) -> StudioResult<()> {
     let exe = std::env::current_exe()?;
@@ -173,7 +177,15 @@ fn case_results(ws: &Workspace, manifest: &delivery::ArtifactManifest) -> Vec<Va
     output
 }
 
-fn artifact(ws: &Workspace, id: &str) -> StudioResult<Value> {
+type Inventory = StudioResult<BTreeMap<String, memory::ContextHit>>;
+
+fn artifact(
+    ws: &Workspace,
+    id: &str,
+    records: &Inventory,
+    home: Option<&mut BTreeMap<String, StudioResult<Value>>>,
+    digests: Option<&ArtifactDigests<'_>>,
+) -> StudioResult<Value> {
     let m = delivery::read_manifest(ws, id)?;
     if m.id != id || !m.path.starts_with(&ws.data_path("artifacts/")) {
         return Err(StudioError::new(
@@ -181,6 +193,17 @@ fn artifact(ws: &Workspace, id: &str) -> StudioResult<Value> {
             id,
             "核对登记文件的标识与路径",
         ));
+    }
+    if let Some(statuses) = home {
+        let status = match records {
+            Ok(inventory) => delivery::status_with_manifest(ws, id, false, &m, inventory, digests),
+            Err(error) => Err(error.clone()),
+        };
+        let progress = delivery::progress_from_result(ws, id, &status);
+        let current = status.as_ref().is_ok_and(|v| v["current"] == true);
+        statuses.insert(id.to_owned(), status);
+        delivery::signoff::view_with_current(ws, &m, || current)?;
+        return Ok(json!({"id":id,"path":m.path,"kind":m.kind,"progress":progress}));
     }
     let progress = delivery::progress(ws, id);
     let mut screenshot_paths: Vec<(usize, String, String)> = m
@@ -264,53 +287,67 @@ fn artifact(ws: &Workspace, id: &str) -> StudioResult<Value> {
 }
 
 /// 不走项目安装的可执行文件，不将浏览记为模型调用。仅向本机界面投影当前项目的记录。
+fn confirm_revision(ws: &Workspace, revision: &str) -> StudioResult<()> {
+    if ws.snapshot()?.revision != revision {
+        return Err(StudioError::new(
+            "REVISION_CONFLICT",
+            "读取期间原稿有变化",
+            "请刷新后重试",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum View {
+    Home,
+    Project,
+    Card,
+}
+
 pub fn project(root: &Path) -> StudioResult<Value> {
+    read_project(root, View::Project)
+}
+
+pub(crate) fn home_project(root: &Path) -> StudioResult<Value> {
+    read_project(root, View::Home)
+}
+
+pub fn project_summary(root: &Path) -> StudioResult<Value> {
+    read_project(root, View::Card)
+}
+
+fn read_project(root: &Path, view: View) -> StudioResult<Value> {
     let ws = Workspace::inspect(root)?;
     let config = ws.config();
-    let revision = ws.snapshot()?.revision;
+    let (revision, digests) = ws.read_revision(view == View::Home)?;
     let mut warnings = Vec::new();
-    let records = memory::records(&ws)
-        .map_err(|e| {
-            warnings.push(format!(
-                "知识记录读取失败（{}），请核对记录格式和引用。",
-                e.code
-            ))
-        })
-        .ok();
+    let records = memory::records(&ws);
+    if let Err(e) = &records {
+        warnings.push(format!(
+            "知识记录读取失败（{}），请核对记录格式和引用。",
+            e.code
+        ));
+    }
     let mut ids: BTreeSet<_> = stored_ids(&ws, &ws.data_path("manifests"))?
         .into_iter()
         .collect();
-    let mut tasks = vec![];
+    let mut runs = vec![];
     for id in stored_ids(&ws, ".pm-studio/runs")? {
         match workflow::read_task(&ws, &id) {
             Ok(task) => {
                 ids.extend(task.contract.artifacts.iter().cloned());
-                let invalid = records
-                    .as_ref()
-                    .map(|r| workflow::invalidated_inputs(&task, r));
-                let date = modified(&ws, &format!(".pm-studio/runs/{id}.json"))?;
-                tasks.push(json!({
-                    "id":id,
-                    "updated": date,
-                    "contract": task.contract,
-                    "status": task.status,
-                    "stage": task.stage,
-                    "revision": task.revision,
-                    "inputs": task.inputs.keys().collect::<Vec<_>>(),
-                    "results": task.results,
-                    "history": task.history,
-                    "stale": invalid,
-                    "issues": workflow::completion_issues(&ws,&task)
-                }));
+                runs.push((task, modified(&ws, &format!(".pm-studio/runs/{id}.json"))?));
             }
             Err(e) => warnings.push(format!("无法读取任务 {id}（{}）", e.code)),
         }
     }
-    tasks.sort_by_key(|t| std::cmp::Reverse(t["updated"].as_u64()));
+    // 首页的验收、签收与任务复核只在本次读取内共享结果，返回前再次核对内容修订。
+    let mut statuses = (view == View::Home).then(BTreeMap::new);
     let artifacts: Vec<_> = ids
         .iter()
         .map(|id| {
-            artifact(&ws, id).unwrap_or_else(|e| {
+            artifact(&ws, id, &records, statuses.as_mut(), digests.as_ref()).unwrap_or_else(|e| {
                 let state = if e.code == "ARTIFACT_UNREGISTERED" {
                     "unregistered"
                 } else {
@@ -320,100 +357,134 @@ pub fn project(root: &Path) -> StudioResult<Value> {
             })
         })
         .collect();
-    let mut docs = vec![];
-    let mut directories = BTreeSet::new();
-    let base = ws.data_path("artifacts");
-    for path in ws.files(&base)? {
-        let path = path.replace(std::path::MAIN_SEPARATOR, "/");
-        if path
-            .split('/')
-            .any(|s| s.starts_with('.') || s == "node_modules")
+    let mut tasks = vec![];
+    for (task, date) in runs {
+        let invalid = records
+            .as_ref()
+            .ok()
+            .map(|r| workflow::invalidated_inputs(&ws, &task, r));
+        let issues = match &statuses {
+            Some(checked) => workflow::completion_issues_with_statuses(&ws, &task, checked),
+            None => workflow::completion_issues(&ws, &task),
+        };
+        let mut item = json!({
+            "id":task.id,"updated":date,"contract":task.contract,"status":task.status,
+            "stage":task.stage,"revision":task.revision,"stale":invalid,"issues":issues
+        });
+        if view == View::Project {
+            item["inputs"] = json!(task.inputs.keys().collect::<Vec<_>>());
+            item["results"] = json!(task.results);
+            item["history"] = json!(task.history);
+        } else if view == View::Home
+            && let Some(last) = task.history.last()
         {
-            continue;
+            item["history"] = json!([{"summary":last.summary}]);
         }
-        let ext = Path::new(&path)
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        match ext.as_str() {
-            "md" | "txt" => {
-                let body = ws.read(&path)?;
-                let title = body
-                    .lines()
-                    .find_map(|line| line.strip_prefix("# "))
-                    .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(&path));
-                let doc_type = crate::doc::document_doc_type(&body).unwrap_or_else(|| {
-                    let lower = path.to_ascii_lowercase();
-                    if lower.contains("prd") {
-                        "prd".to_owned()
-                    } else if lower.contains("flow") {
-                        "business-flow".to_owned()
-                    } else if lower.contains("feature") {
-                        "feature-list".to_owned()
-                    } else {
-                        "document".to_owned()
+        tasks.push(item);
+    }
+    tasks.sort_by_key(|t| std::cmp::Reverse(t["updated"].as_u64()));
+    let mut events = vec![];
+    let mut activity = 0u64;
+    if view != View::Home {
+        match observability::diagnostics(ws.root()) {
+            Ok(d) => {
+                if d["malformed_lines"] != 0 {
+                    warnings.push("部分执行记录损坏，已跳过。".into());
+                }
+                for e in d["timeline"].as_array().into_iter().flatten().rev() {
+                    if view == View::Card {
+                        if e["purpose"] == "usage" {
+                            activity = activity.max(e["timestamp_ms"].as_u64().unwrap_or(0));
+                        }
+                        continue;
                     }
-                });
-                let flow_count = crate::doc::mermaid_block_count(&body);
-                docs.push(
-                    json!({"title":title,"path":path,"body":body,"updated":modified(&ws,&path)?,"docType":doc_type,"flowCount":flow_count}),
-                );
-            }
-            "html" | "htm" => {
-                if let Some((dir, _)) = path.rsplit_once('/') {
-                    directories.insert(dir.to_string());
+                    if e["outcome"] == "started" {
+                        continue;
+                    }
+                    events.push(json!({
+                        "time":e["timestamp_ms"],
+                        "tool": e["tool"],
+                        "event": e["event"],
+                        "outcome": e["outcome"],
+                        "host": e["host"],
+                        "transport": e["transport"],
+                        "purpose": e["purpose"],
+                        "duration": e["duration_ms"],
+                        "task": e["task_id"],
+                        "run": e["run_id"],
+                        "error": e["error_code"]
+                    }));
                 }
             }
-            _ => (),
+            Err(e) => warnings.push(format!("运行记录不可用（{}）", e.code)),
         }
     }
+    if view == View::Card {
+        let docs = document_entries(&ws)?;
+        let updated = activity.max(docs.first().map_or(0, |(_, time)| *time)).max(
+            tasks
+                .first()
+                .and_then(|task| task["updated"].as_u64())
+                .unwrap_or(0),
+        );
+        confirm_revision(&ws, &revision)?;
+        let summary = json!({
+            "status_data": {"tasks": tasks, "warnings": warnings, "artifacts": artifacts},
+            "updated": updated, "cover_candidates": cover_candidates(&artifacts), "dataRoot": config.data_root,
+        });
+        return Ok(crate::recovery::with_summary(summary, ws.root(), &revision));
+    }
+    let mut docs = vec![];
+    let (paths, directories) = project_files(&ws)?;
+    for path in paths {
+        // 首页仍按原上限读取并检查 UTF-8，省去正文解析、序列化和副本。
+        let body = ws.read(&path)?;
+        if view == View::Home {
+            docs.push(json!({"updated":modified(&ws,&path)?}));
+            continue;
+        }
+        let title = body
+            .lines()
+            .find_map(|line| line.strip_prefix("# "))
+            .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(&path));
+        let doc_type = crate::doc::document_doc_type(&body).unwrap_or_else(|| {
+            let lower = path.to_ascii_lowercase();
+            if lower.contains("prd") {
+                "prd".to_owned()
+            } else if lower.contains("flow") {
+                "business-flow".to_owned()
+            } else if lower.contains("feature") {
+                "feature-list".to_owned()
+            } else {
+                "document".to_owned()
+            }
+        });
+        let flow_count = crate::doc::mermaid_block_count(&body);
+        docs.push(json!({
+            "title":title, "path":path, "body":body, "updated":modified(&ws,&path)?,
+            "docType":doc_type, "flowCount":flow_count
+        }));
+    }
     docs.sort_by_key(|d| std::cmp::Reverse(d["updated"].as_u64()));
+    if view == View::Home {
+        confirm_revision(&ws, &revision)?;
+        return Ok(json!({
+            "name":config.name,"id":config.id,"mode":config.mode,"revision":revision,
+            "tasks":tasks,"docs":docs,"directories":directories,"artifacts":artifacts
+        }));
+    }
     let local: Vec<_> = records
         .iter()
         .flat_map(|r| r.values())
         .filter(|h| !h.id.starts_with("personal-"))
         .map(|h| json!({"path":h.path,"record":h.record}))
         .collect();
-    let mut events = vec![];
-    match observability::diagnostics(ws.root()) {
-        Ok(d) => {
-            if d["malformed_lines"] != 0 {
-                warnings.push("部分执行记录损坏，已跳过。".into());
-            }
-            for e in d["timeline"].as_array().into_iter().flatten().rev() {
-                if e["outcome"] == "started" {
-                    continue;
-                }
-                events.push(json!({
-                    "time":e["timestamp_ms"],
-                    "tool": e["tool"],
-                    "event": e["event"],
-                    "outcome": e["outcome"],
-                    "host": e["host"],
-                    "transport": e["transport"],
-                    "purpose": e["purpose"],
-                    "duration": e["duration_ms"],
-                    "task": e["task_id"],
-                    "run": e["run_id"],
-                    "error": e["error_code"]
-                }));
-            }
-        }
-        Err(e) => warnings.push(format!("运行记录不可用（{}）", e.code)),
-    }
-    if ws.snapshot()?.revision != revision {
-        return Err(StudioError::new(
-            "REVISION_CONFLICT",
-            "读取期间原稿有变化",
-            "请刷新后重试",
-        ));
-    }
+    confirm_revision(&ws, &revision)?;
     let primary_prototype_dir = crate::canvas_diag::primary_prototype_dir(
         &ws,
         &directories.iter().cloned().collect::<Vec<_>>(),
     )?;
-    Ok(json!({
+    let summary = json!({
         "version":env!("CARGO_PKG_VERSION"),
         "name": config.name,
         "id": config.id,
@@ -430,122 +501,45 @@ pub fn project(root: &Path) -> StudioResult<Value> {
         "directories": directories,
         "events": events,
         "warnings": warnings
-    }))
+    });
+    Ok(crate::recovery::with_summary(summary, ws.root(), &revision))
 }
 
-/// 项目列表卡片用的轻量摘要：不读取任何 Markdown 正文。
-pub fn project_summary(root: &Path) -> StudioResult<Value> {
-    let ws = Workspace::inspect(root)?;
-    let config = ws.config();
-    let revision = ws.snapshot()?.revision;
-    let mut warnings = Vec::new();
-    let records = memory::records(&ws)
-        .map_err(|e| {
-            warnings.push(format!(
-                "知识记录读取失败（{}），请核对记录格式和引用。",
-                e.code
-            ))
-        })
-        .ok();
-    let mut ids: BTreeSet<_> = stored_ids(&ws, &ws.data_path("manifests"))?
-        .into_iter()
-        .collect();
-    let mut tasks = vec![];
-    for id in stored_ids(&ws, ".pm-studio/runs")? {
-        match workflow::read_task(&ws, &id) {
-            Ok(task) => {
-                ids.extend(task.contract.artifacts.iter().cloned());
-                let invalid = records
-                    .as_ref()
-                    .map(|r| workflow::invalidated_inputs(&task, r));
-                let date = modified(&ws, &format!(".pm-studio/runs/{id}.json"))?;
-                tasks.push(json!({
-                    "id":id,
-                    "updated": date,
-                    "contract": task.contract,
-                    "status": task.status,
-                    "stage": task.stage,
-                    "revision": task.revision,
-                    "stale": invalid,
-                    "issues": workflow::completion_issues(&ws,&task)
-                }));
-            }
-            Err(e) => warnings.push(format!("无法读取任务 {id}（{}）", e.code)),
-        }
-    }
-    tasks.sort_by_key(|t| std::cmp::Reverse(t["updated"].as_u64()));
-    let artifacts: Vec<_> = ids
-        .iter()
-        .map(|id| {
-            artifact(&ws, id).unwrap_or_else(|e| {
-                let state = if e.code == "ARTIFACT_UNREGISTERED" {
-                    "unregistered"
-                } else {
-                    "unreadable"
-                };
-                json!({"id":id,"progress":{"state":state,"error_code":e.code}})
-            })
-        })
-        .collect();
-    let docs = document_entries(&ws)?;
-    let mut activity = 0u64;
-    match observability::diagnostics(ws.root()) {
-        Ok(d) => {
-            if d["malformed_lines"] != 0 {
-                warnings.push("部分执行记录损坏，已跳过。".into());
-            }
-            for e in d["timeline"].as_array().into_iter().flatten() {
-                if e["purpose"] == "usage"
-                    && let Some(time) = e["timestamp_ms"].as_u64()
-                {
-                    activity = activity.max(time);
-                }
-            }
-        }
-        Err(e) => warnings.push(format!("运行记录不可用（{}）", e.code)),
-    }
-    let updated = std::cmp::max(
-        docs.first().map(|(_, updated)| *updated).unwrap_or(0),
-        tasks
-            .first()
-            .and_then(|task| task["updated"].as_u64())
-            .unwrap_or(0),
-    )
-    .max(activity);
-    if ws.snapshot()?.revision != revision {
-        return Err(StudioError::new(
-            "REVISION_CONFLICT",
-            "读取期间原稿有变化",
-            "请刷新后重试",
-        ));
-    }
-    Ok(json!({
-        "status_data": {"tasks": tasks, "warnings": warnings, "artifacts": artifacts},
-        "updated": updated,
-        "cover_candidates": cover_candidates(&artifacts),
-        "dataRoot": config.data_root,
-    }))
-}
-
-fn document_entries(ws: &Workspace) -> StudioResult<Vec<(String, u64)>> {
+fn project_files(ws: &Workspace) -> StudioResult<(Vec<String>, BTreeSet<String>)> {
+    let mut paths = Vec::new();
+    let mut directories = BTreeSet::new();
     let base = ws.data_path("artifacts");
-    let mut docs = Vec::new();
     for path in ws.files(&base)? {
         let path = path.replace(std::path::MAIN_SEPARATOR, "/");
         if path
             .split('/')
-            .any(|part| part.starts_with('.') || part == "node_modules")
+            .any(|s| s.starts_with('.') || s == "node_modules")
         {
             continue;
         }
         let ext = Path::new(&path)
             .extension()
-            .and_then(|value| value.to_str())
+            .and_then(|s| s.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase();
-        if matches!(ext.as_str(), "md" | "txt") {
-            docs.push((path.clone(), modified(ws, &path).unwrap_or(0)));
+        match ext.as_str() {
+            "md" | "txt" => paths.push(path),
+            "html" | "htm" => {
+                if let Some((dir, _)) = path.rsplit_once('/') {
+                    directories.insert(dir.to_string());
+                }
+            }
+            _ => (),
         }
+    }
+    Ok((paths, directories))
+}
+
+fn document_entries(ws: &Workspace) -> StudioResult<Vec<(String, u64)>> {
+    let mut docs = Vec::new();
+    for path in project_files(ws)?.0 {
+        let updated = modified(ws, &path).unwrap_or(0);
+        docs.push((path, updated));
     }
     docs.sort_by_key(|(_, updated)| std::cmp::Reverse(*updated));
     Ok(docs)

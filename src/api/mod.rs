@@ -4,6 +4,7 @@ mod aliases;
 mod catalog;
 mod dispatch;
 mod examples;
+pub(crate) mod review;
 mod schema;
 mod summary;
 mod types;
@@ -36,7 +37,7 @@ mod wp1_tool_cache_tests {
         let cold = Instant::now();
         let first = tools().unwrap();
         let cold_elapsed = cold.elapsed();
-        assert_eq!(first.len(), 41);
+        assert_eq!(first.len(), 42);
         assert!(catalog::has_tools_cache());
         assert!(schema::has_raw_tools_cache());
         for tool in &first {
@@ -99,7 +100,7 @@ mod wp1_tool_cache_tests {
             design_edit.input_schema["properties"]["change"]["required"],
             json!(["action"])
         );
-        // 0 dangling $ref across all 41 standard tools
+        // 0 dangling $ref across all 42 standard tools
         for tool in tools().unwrap() {
             let schema_val = Value::Object(tool.input_schema.as_ref().clone());
             let refs = schema::schema_references(&schema_val);
@@ -188,7 +189,7 @@ mod wp1_tool_cache_tests {
             limit: None,
         })
         .unwrap();
-        assert_eq!(search["total_tools"], 41);
+        assert_eq!(search["total_tools"], 42);
         assert_eq!(search["deprecated_aliases"].as_array().unwrap().len(), 18);
     }
 }

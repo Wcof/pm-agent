@@ -29,21 +29,31 @@ pub(super) struct ParsedDoc {
     pub(super) diagnostics: Vec<Value>,
 }
 
-pub(super) fn parse_frontmatter(lines: &[String]) -> (Value, usize) {
-    if lines
-        .first()
-        .is_some_and(|line| line.trim_end_matches('\r').trim() == "---")
-    {
-        for index in 1..lines.len() {
-            if lines[index].trim_end_matches('\r').trim() == "---" {
-                let raw = lines[1..index].join("\n");
-                let value = serde_yaml_ng::from_str::<Value>(&raw).unwrap_or(Value::Null);
-                let front = if value.is_object() { value } else { json!({}) };
-                return (front, index + 1);
-            }
+pub(super) fn parse_frontmatter(text: &str) -> (Value, usize) {
+    let mut lines = text.split_inclusive('\n');
+    let Some(first) = lines.next().filter(|line| line.trim() == "---") else {
+        return (json!({}), 0);
+    };
+    let mut end = first.len();
+    for (index, line) in lines.enumerate() {
+        if line.trim() == "---" {
+            let raw = &text[first.len()..end];
+            let raw = raw.strip_suffix('\n').unwrap_or(raw);
+            let value = serde_yaml_ng::from_str::<Value>(raw).unwrap_or(Value::Null);
+            return (if value.is_object() { value } else { json!({}) }, index + 2);
         }
+        end += line.len();
     }
     (json!({}), 0)
+}
+
+impl ParsedDoc {
+    /// 标题按行号递增，最近的前置标题即这一行所属的最深章节。
+    pub(super) fn section_at(&self, line: usize) -> Option<usize> {
+        self.sections
+            .partition_point(|s| s.start <= line)
+            .checked_sub(1)
+    }
 }
 
 pub(super) fn heading_parts(line: &str) -> Option<(usize, String)> {
@@ -140,7 +150,7 @@ pub(super) fn parse_rule_fields(
 #[allow(clippy::needless_range_loop)]
 pub(super) fn parse_doc(text: &str) -> ParsedDoc {
     let lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
-    let (frontmatter, body_start) = parse_frontmatter(&lines);
+    let (frontmatter, body_start) = parse_frontmatter(text);
     let mut sections: Vec<ParsedSection> = Vec::new();
     let mut stack: Vec<usize> = Vec::new();
     let mut fence = false;
@@ -169,7 +179,9 @@ pub(super) fn parse_doc(text: &str) -> ParsedDoc {
             .last()
             .is_some_and(|last| sections[*last].level >= level)
         {
-            stack.pop();
+            if let Some(closed) = stack.pop() {
+                sections[closed].end = index;
+            }
         }
         let parent = stack.last().copied();
         let index_section = sections.len();
@@ -192,17 +204,6 @@ pub(super) fn parse_doc(text: &str) -> ParsedDoc {
             rule: None,
         });
         stack.push(index_section);
-    }
-    for index in 0..sections.len() {
-        let mut end = lines.len();
-        for next in index + 1..sections.len() {
-            if sections[next].level <= sections[index].level {
-                end = sections[next].start;
-                break;
-            }
-        }
-        sections[index].end = end;
-        sections[index].effective_locked = sections[index].locked;
     }
     // 两遍只读 `.locked` 计算 effective_locked：
     // 1) 向下传播：祖先带锁 → 所有子孙受保护（不误锁兄弟章节）；
@@ -227,24 +228,30 @@ pub(super) fn parse_doc(text: &str) -> ParsedDoc {
         }
     }
     let mut used_anchor: BTreeSet<String> = BTreeSet::new();
-    let mut paths = vec!["".to_owned(); sections.len()];
+    let mut suffixes = BTreeMap::<String, usize>::new();
     for index in 0..sections.len() {
-        let mut titles = vec![sections[index].title.clone()];
-        let mut parent = sections[index].parent;
-        while let Some(up) = parent {
-            titles.push(sections[up].title.clone());
-            parent = sections[up].parent;
-        }
-        titles.reverse();
-        paths[index] = titles.join(" / ");
         if !sections[index].explicit {
-            let mut base = format!("sec-{}", &digest(paths[index].as_bytes())[..10]);
-            let mut attempt = 1;
-            while used_anchor.contains(&base) {
-                attempt += 1;
-                base = format!("sec-{}-{attempt}", &digest(paths[index].as_bytes())[..10]);
+            let mut titles = vec![sections[index].title.as_str()];
+            let mut parent = sections[index].parent;
+            while let Some(up) = parent {
+                titles.push(sections[up].title.as_str());
+                parent = sections[up].parent;
             }
-            sections[index].anchor = base;
+            titles.reverse();
+            let base = format!("sec-{}", &digest(titles.join(" / ").as_bytes())[..10]);
+            // 已分配的编号只增不减。保留原有顺序，并跳过前文显式占用的后缀。
+            sections[index].anchor = if used_anchor.contains(&base) {
+                let suffix = suffixes.entry(base.clone()).or_insert(1);
+                loop {
+                    *suffix += 1;
+                    let candidate = format!("{base}-{suffix}");
+                    if !used_anchor.contains(&candidate) {
+                        break candidate;
+                    }
+                }
+            } else {
+                base
+            };
         }
         used_anchor.insert(sections[index].anchor.clone());
     }
@@ -340,8 +347,8 @@ pub(super) fn parse_doc(text: &str) -> ParsedDoc {
 
 /// 读取 PRD frontmatter 的显式轻量模板名；缺省时返回 None（历史文档保持宽容）。
 pub fn document_template(text: &str) -> Option<String> {
-    parse_doc(text)
-        .frontmatter
+    parse_frontmatter(text)
+        .0
         .get("template")
         .and_then(Value::as_str)
         .map(str::trim)
@@ -358,7 +365,7 @@ pub fn template_prd_diagnostics(
     let doc = parse_doc(&text);
     let mut diagnostics = doc.diagnostics.clone();
     if matches!(
-        document_template(&text).as_deref(),
+        doc.frontmatter["template"].as_str().map(str::trim),
         Some("prd-feature" | "prd-full")
     ) {
         diagnostics.extend(crate::delivery::prd_template_diagnostics(workspace, path)?);
@@ -375,7 +382,7 @@ pub fn template_prd_diagnostics_with_extra(
     let doc = parse_doc(&text);
     let mut diagnostics = doc.diagnostics.clone();
     if matches!(
-        document_template(&text).as_deref(),
+        doc.frontmatter["template"].as_str().map(str::trim),
         Some("prd-feature" | "prd-full")
     ) {
         diagnostics.extend(crate::delivery::prd_template_diagnostics_with_extra(

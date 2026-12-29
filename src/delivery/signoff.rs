@@ -77,6 +77,15 @@ fn ensure_record(mut value: Value, artifact_id: &str) -> Value {
 
 /// 本地 UI 专用写入：同 scope 覆盖为最新决定，完整历史留在 history。
 pub fn apply(root: &std::path::Path, input: &SignoffInput) -> StudioResult<Value> {
+    apply_at_revision(root, input, None)
+}
+
+/// 独立宿主的人类签收与本地 UI 共用事务，并核对阅读时的项目修订。
+pub(crate) fn apply_at_revision(
+    root: &std::path::Path,
+    input: &SignoffInput,
+    expected_revision: Option<&str>,
+) -> StudioResult<Value> {
     validate_id(&input.artifact_id)?;
     validate_scope(&input.scope)?;
     if !matches!(input.decision.as_str(), "approved" | "rejected") {
@@ -100,6 +109,13 @@ pub fn apply(root: &std::path::Path, input: &SignoffInput) -> StudioResult<Value
     // 有并发写入，Workspace::commit 的 expected_revision 校验会拒绝旧请求，不能
     // 在底部重新取一个新 revision 把旧内容重交。
     let revision = workspace.snapshot()?.revision;
+    if expected_revision.is_some_and(|expected| expected != revision) {
+        return Err(StudioError::new(
+            "REVISION_CONFLICT",
+            &input.artifact_id,
+            "待签收内容已变化，重新阅读后再签收",
+        ));
+    }
     let manifest = crate::delivery::read_manifest(&workspace, &input.artifact_id)?;
     let expected_artifact = input
         .expected_artifact_digest
@@ -161,6 +177,7 @@ pub fn apply(root: &std::path::Path, input: &SignoffInput) -> StudioResult<Value
         "comment": comment,
         "request_id": input.request_id,
         "at": at,
+        "registration":manifest.registration,
         "artifact_digest": manifest.artifact_digest,
         "verification_digest": manifest.verification_digest,
     });
@@ -215,15 +232,21 @@ pub fn apply(root: &std::path::Path, input: &SignoffInput) -> StudioResult<Value
     }))
 }
 
-fn mark_stale(mut entry: Value, current_digest: &str, current_verification: &str) -> Value {
+fn mark_stale(mut entry: Value, manifest: &ArtifactManifest, changed: bool) -> Value {
     if entry.is_object() {
-        let artifact_stale = entry["artifact_digest"].as_str() != Some(current_digest);
+        let current_verification = manifest.verification_digest.as_str();
+        let artifact_stale =
+            changed || entry["artifact_digest"].as_str() != Some(manifest.artifact_digest.as_str());
+        let registration_stale = entry["registration"].as_str() != manifest.registration.as_deref();
         let verification_stale = entry["verification_digest"]
             .as_str()
             .is_some_and(|value| !value.is_empty() && value != current_verification);
-        let stale = artifact_stale || verification_stale;
+        let stale = artifact_stale || verification_stale || registration_stale;
         entry["stale"] = json!(stale);
         let mut reasons = Vec::new();
+        if registration_stale {
+            reasons.push("registration");
+        }
         if artifact_stale {
             reasons.push("artifact_digest");
         }
@@ -237,6 +260,17 @@ fn mark_stale(mut entry: Value, current_digest: &str, current_verification: &str
 
 /// 供 `studio.rs artifact()` 附加：缺失返回空结构；每项按自身签名时摘要判 stale。
 pub fn view(workspace: &Workspace, manifest: &ArtifactManifest) -> StudioResult<Value> {
+    view_with_current(workspace, manifest, || {
+        crate::delivery::status(workspace, &manifest.id).is_ok_and(|v| v["current"] == true)
+    })
+}
+
+/// 仅供只读投影复用本次读取的验收结果。签收写入仍独立检查当前版本。
+pub(crate) fn view_with_current(
+    workspace: &Workspace,
+    manifest: &ArtifactManifest,
+    current: impl FnOnce() -> bool,
+) -> StudioResult<Value> {
     let path = signoff_path(workspace, &manifest.id);
     if !workspace.exists(&path)? {
         return Ok(json!({
@@ -249,10 +283,9 @@ pub fn view(workspace: &Workspace, manifest: &ArtifactManifest) -> StudioResult<
         }));
     }
     let stored: Value = serde_json::from_str(&workspace.read(&path)?)?;
-    let current = manifest.artifact_digest.as_str();
-    let current_verification = manifest.verification_digest.as_str();
+    let changed = !manifest.verification_digest.is_empty() && !current();
     let overall = match stored.get("overall") {
-        Some(value) if !value.is_null() => mark_stale(value.clone(), current, current_verification),
+        Some(value) if !value.is_null() => mark_stale(value.clone(), manifest, changed),
         _ => Value::Null,
     };
     let mut stale = overall
@@ -265,7 +298,7 @@ pub fn view(workspace: &Workspace, manifest: &ArtifactManifest) -> StudioResult<
         .unwrap_or_default()
         .into_iter()
         .map(|entry| {
-            let marked = mark_stale(entry, current, current_verification);
+            let marked = mark_stale(entry, manifest, changed);
             stale |= marked["stale"].as_bool().unwrap_or(false);
             marked
         })
@@ -275,7 +308,7 @@ pub fn view(workspace: &Workspace, manifest: &ArtifactManifest) -> StudioResult<
         .cloned()
         .unwrap_or_default()
         .into_iter()
-        .map(|entry| mark_stale(entry, current, current_verification))
+        .map(|entry| mark_stale(entry, manifest, changed))
         .collect();
     let stale_reason = if stale {
         Some(

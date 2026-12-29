@@ -1,0 +1,235 @@
+// 只在本次生成的目录内删除合成工作副本。恢复验收使用新进程、真实项目修订和原始字节。
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {spawn,spawnSync} from 'node:child_process'
+import {once} from 'node:events'
+import {createInterface} from 'node:readline'
+import {chmodSync,cpSync,existsSync,linkSync,mkdirSync,readFileSync,renameSync,rmSync,statSync,symlinkSync} from 'node:fs'
+import {join} from 'node:path'
+import {binary,sha,read,save,source,item,fixture,mcp,root,status,verifySpec,document} from './memory_fixture.mjs'
+
+const restore=(client,version,destination,failure)=>client.protect({action:'restore',archive:version.archive,version:version.version,destination},failure)
+const history=(client,archive)=>client.protect({action:'history',archive}).versions
+const verify=(client,version,failure)=>client.protect({action:'verify',archive:version.archive,version:version.version},failure)
+const archivePath=(home,version)=>join(home,'protection','archives',version.archive)
+
+test('M01、M02、M06、M07、M08、M10　接管前先保原件，失去工作副本后还原决定、任务和证据',async t=>{
+  const {a,project,client,dir,init,config,home}=fixture(t,'lost')
+  const original=Buffer.alloc(4352847,32)
+  original.write('<!doctype html><title>作业看护</title>');original[original.length-1]=10
+  const files=['demo.html','ROADMAP.md']
+  save(a.file(files[0]),original);save(a.file(files[1]),'# 进度\n待复核到场条件')
+  save(a.file('ignored.md'),'未授权的原件')
+  assert.equal(a.protect('status').state,'unprotected')
+  const plan=a.protect({action:'preview',files})
+  assert.equal(plan.files,2);assert.equal(plan.managed,false)
+  assert.ok(!existsSync(home));assert.ok(!existsSync(a.file('.pm-studio')))
+  const before=a.protect({action:'enable',files})
+  assert.equal(before.state,'protected');assert.equal(before.managed,false)
+  assert.ok(!existsSync(a.file('.pm-studio')))
+  init();a.call('project_adopt_scan',{action:'bind',source_root:project,mode:'html_prototype'})
+  a.call('project_adopt_scan',{action:'ingest_html'},/^INGEST_LIMIT_EXCEEDED$/)
+  assert.equal(a.protect('status').managed,false,'原件授权不能自动扩大到项目')
+  const enabled=a.protect({action:'enable',files,product:'巡检'})
+  assert.equal(enabled.archive,before.archive);assert.equal(enabled.managed,true)
+  const rule='先核验再看护。'
+  a.change('capture',[source('arrival','到场需要核验'),item('rule','decision',rule,['arrival'],'accepted')],{artifacts:[document('watch',rule)]})
+  verifySpec(a,'watch',['arrival'],rule,'first')
+  await mcp(a,async call=>{
+    await call('protect',{action:'enable',files},/未知工具：protect/)
+    const task={id:'follow',contract:{goal:'继续作业看护',interaction:'discuss',scope:'project',strategy:'model_first',artifacts:[],acceptance:['接续'],authorization_basis:'合成',context_refs:['rule']}}
+    await call('task_start',{operation_id:'start-follow',expected_revision:a.revision(),input:task})
+    const summary=(await call('project_open',{})).summary
+    assert.ok(summary.protection);assert.ok(!JSON.stringify(summary).includes(home))
+  })
+  const card=a.run(['studio-project-summary'])
+  assert.equal(card.protection.state,'protected');assert.ok(!JSON.stringify(card).includes(home))
+  const revision=a.revision(),last=a.protect('status')
+  assert.equal(last.state,'protected');assert.equal(last.revision,revision);assert.notEqual(last.version,enabled.version)
+  assert.equal(a.protect('save').version,last.version,'没有变化时不创建新版本')
+  assert.equal(history(a,last.archive)[0].version,last.version)
+  rmSync(project,{recursive:true})
+  assert.equal(a.protect('list').projects[0].location,'missing')
+  mkdirSync(project);client().call('project_open',{initialize:config})
+  assert.equal(a.protect('status').state,'unprotected')
+  assert.equal(a.protect('list').projects[0].location,'replaced')
+  restore(a,last,project,/^DESTINATION_EXISTS$/)
+  const copy=join(dir,'recovered'),report=restore(a,last,copy)
+  assert.equal(report.revision,revision);assert.equal(report.verified,true)
+  const b=client(copy,join(dir,'other-home'))
+  for(const path of ['ignored.md','.pm-studio/adoption.json','.pm-studio/transactions','.pm-studio/setup.json','.pm-studio/runtime'])assert.ok(!existsSync(b.file(path)),path)
+  assert.equal(b.revision(),revision);assert.equal(b.get('rule').record.body,rule)
+  assert.deepEqual(b.resume('follow').invalidated_inputs,[]);assert.equal(status(b,'watch').passed,true)
+  assert.equal(sha(readFileSync(b.file(files[0]))),sha(original));assert.equal(statSync(b.file(files[0])).size,4352847)
+  assert.match(read(b.file(files[1])),/到场条件/)
+  assert.equal(client(copy).protect('status').state,'unprotected')
+  assert.equal(client(copy).open().summary.protection,undefined)
+  assert.equal(client(copy).run(['studio-project-summary']).protection,undefined)
+  const path=root+'watch.md',digest=b.call('doc_read',{path,mode:'outline'}).file_digest
+  const edit='先核验再开始看护。'
+  b.call('doc_edit',{path,anchor:'part-watch',action:'replace_section',expected_digest:digest,content:edit})
+  assert.equal(status(b,'watch').passed,false);verifySpec(b,'watch',['arrival'],edit,'second')
+  assert.notEqual(b.revision(),revision)
+  const raw=join(dir,'raw');restore(a,before,raw)
+  assert.deepEqual(readFileSync(join(raw,'demo.html')),original);assert.ok(!existsSync(join(raw,'.pm-studio')))
+})
+
+test('M03、M04、M05、M09、M11、M12、M15、M17、M18　目录身份、检索和恢复权限分离', t=>{
+  const {a,client,dir,home,project,init,config,vault}=fixture(t,'identity')
+  init()
+  a.change('decide',[source('brief','初始范围'),item('internal','decision','仅本项目可用的规则',['brief'],'accepted')])
+  const first=a.protect({action:'enable',product:'巡检'})
+  const duplicate=join(dir,'duplicate')
+  cpSync(project,duplicate,{recursive:true})
+  const b=client(duplicate)
+  b.protect('save',/^PROTECTION_NOT_AUTHORIZED$/)
+  b.protect({action:'relink',archive:first.archive,version:first.version},/^PROTECTION_NOT_AUTHORIZED$/)
+  const conflict=join(dir,'unrelated');mkdirSync(conflict)
+  const c=client(conflict)
+  c.call('project_open',{initialize:{...config,name:'巡检第二阶段'}})
+  c.change('decide',[source('brief','第二个项目的范围'),item('internal','decision','第二个项目仍用自己的规则',['brief'],'accepted')])
+  const second=c.protect({action:'enable',product:'巡检'})
+  assert.notEqual(second.archive,first.archive)
+  assert.equal(c.get('internal').record.body,'第二个项目仍用自己的规则')
+  const page=c.protect({action:'list',query:'巡检',limit:1})
+  assert.equal(page.total,2);assert.equal(page.next_offset,1)
+  assert.equal(page.projects[0].use_as,'locator_only');assert.ok(!JSON.stringify(page).includes('仅本项目可用'))
+  assert.notEqual(c.protect({action:'list',query:'巡检',limit:1,offset:1}).projects[0].archive,page.projects[0].archive)
+  assert.equal(c.protect({action:'list',query:first.archive}).projects[0].archive,first.archive)
+  c.protect({action:'list',limit:101},/^INVALID_INPUT$/)
+
+  const moved=join(dir,'renamed');renameSync(project,moved)
+  const renamed=client(moved)
+  assert.equal(renamed.protect('status').state,'unprotected')
+  save(join(home,'protection','index.json'),'interrupted index')
+  assert.equal(renamed.protect({action:'list',query:first.archive}).projects[0].location,'missing')
+  assert.equal(renamed.protect('rebuild').permissions_changed,false)
+  assert.equal(renamed.protect('status').state,'unprotected')
+  c.protect({action:'relink',archive:first.archive,version:first.version},/^PROTECTION_NOT_AUTHORIZED$/)
+  save(b.file(root+'changed.md'),'这份副本已改动')
+  b.protect({action:'relink',archive:first.archive,version:first.version},/^PROTECTION_CHANGED$/)
+  assert.equal(renamed.protect({action:'relink',archive:first.archive,version:first.version}).archive,first.archive)
+  assert.equal(renamed.protect('save').version,first.version)
+  assert.equal(b.protect('status').state,'unprotected')
+  const profile=join(dir,'replacement-runtime-home')
+  cpSync(home,profile,{recursive:true})
+  for(const path of ['protection','protection/links','protection/archives',`protection/archives/${first.archive}`,`protection/archives/${first.archive}/objects`,`protection/archives/${first.archive}/versions`])
+    chmodSync(join(profile,path),0o700)
+  client(moved,profile).protect('status',/^ARCHIVE_INVALID$/)
+  const installed=join(dir,'pm-studio');cpSync(binary,installed)
+  const run=spawnSync(installed,[...renamed.argv,'protect','--input','-'],{env:renamed.env,input:JSON.stringify({action:'list',query:first.archive}),encoding:'utf8',timeout:15000})
+  assert.ifError(run.error);assert.equal(run.status,0,run.stderr)
+  assert.equal(JSON.parse(run.stdout).projects[0].location,'connected')
+  const restored=join(dir,'second-copy')
+  assert.equal(restore(renamed,first,restored).revision,first.revision)
+  assert.equal(client(restored).protect('status').state,'unprotected')
+
+  save(b.file('real.md'),'本地原件');save(join(vault,'outside.md'),'禁止读取')
+  symlinkSync(join(vault,'outside.md'),b.file('link.md'));linkSync(b.file('real.md'),b.file('hard.md'))
+  save(b.file('.env'),'fixture')
+  for(const file of ['link.md','hard.md','.env','../duplicate/real.md'])
+    b.protect({action:'preview',files:[file]},/^PROTECTION_PATH_REJECTED$/)
+  chmodSync(join(home,'protection'),0o755)
+  try { renamed.protect('status',/^PRIVATE_DIRECTORY_INVALID$/) }
+  finally { chmodSync(join(home,'protection'),0o700) }
+})
+
+test('M12、M13、M14、M16　中断、损坏、额度、写入竞态及二次确认', t=>{
+  const {a,client,dir,home,init}=fixture(t,'failure')
+  init()
+  const file='manual.md',original='原件需要完整保留。'.repeat(64)
+  save(a.file(file),original)
+  const first=a.protect({action:'enable',files:[file],quota_bytes:8192})
+  const archive=archivePath(home,first)
+  const purge={action:'purge_preview',archive:first.archive}
+  const token=a.protect(purge)
+  const interrupted=join(archive,'versions','.pm-studio-write-1-2-3')
+  save(interrupted,'partial')
+  assert.equal(history(a,first.archive).length,1)
+  assert.equal(verify(a,first).verified,true)
+
+  const lock=a.file('.pm-studio/canvas/in-progress/writing.lock')
+  save(lock,'held')
+  const edit=a.change('content',[source('brief','合成输入'),item('accepted','decision','本次业务提交应保留',['brief'],'accepted')])
+  assert.ok(edit)
+  assert.equal(a.get('accepted').record.body,'本次业务提交应保留')
+  assert.equal(a.protect('status').error,'WORKSPACE_BUSY')
+  assert.equal(history(a,first.archive).length,1)
+  rmSync(lock)
+  save(a.file(file),'large'.repeat(4096))
+  a.protect('save',/^PROTECTION_CAPACITY$/)
+  assert.equal(a.protect('status').version,first.version)
+  assert.equal(history(a,first.archive).length,1)
+
+  save(a.file(file),'太短')
+  a.protect('save',/^PROTECTION_REDUCTION$/)
+  const shrink=a.protect('status').confirm_reduction
+  assert.ok(shrink)
+  save(a.file(file),'也是太短')
+  a.protect({action:'save',confirm_reduction:shrink},/^PROTECTION_REDUCTION$/)
+  const second=a.protect({action:'save',confirm_reduction:a.protect('status').confirm_reduction})
+  assert.notEqual(second.version,first.version)
+  a.protect({action:'purge',archive:first.archive,confirmation:token.confirmation},/^CONFIRMATION_REQUIRED$/)
+
+  const broken=join(archive,'objects',sha('也是太短'))
+  save(broken,'被替换的内容')
+  verify(a,second,/^ARCHIVE_INVALID$/)
+  const refused=join(dir,'refused');restore(a,second,refused,/^ARCHIVE_INVALID$/)
+  assert.ok(!existsSync(refused))
+  const recovered=join(dir,'previous');restore(a,first,recovered)
+  assert.equal(read(join(recovered,file)),original)
+  const copy=client(recovered)
+  const other=copy.protect('enable')
+  assert.equal(a.protect('pause').state,'paused')
+  a.protect('save',/^PROTECTION_NOT_AUTHORIZED$/)
+  const current=a.protect(purge)
+  assert.equal(current.versions,2)
+  assert.equal(a.protect({action:'purge',archive:first.archive,confirmation:current.confirmation}).purged,true)
+  assert.equal(read(a.file(file)),'也是太短')
+  assert.equal(a.get('accepted').record.body,'本次业务提交应保留')
+  assert.equal(verify(copy,other).verified,true)
+  assert.equal(a.protect('list').total,1)
+})
+
+test('M04、M06、M09　双目录收编及 AI 与人工画布编辑均保存新版本', {timeout:30000}, async t=>{
+  const {a,dir,init}=fixture(t,'canvas')
+  const upstream=join(dir,'upstream')
+  const raw='<!doctype html><html><head><title>验收</title></head><body><h1 id="headline">原件</h1></body></html>'
+  save(join(upstream,'index.html'),raw)
+  init()
+  const first=a.protect('enable')
+  const directory=root+'rooms',file=directory+'/index.html'
+  a.call('project_adopt_scan',{action:'bind',source_root:upstream,mode:'html_prototype'})
+  a.call('project_adopt_scan',{action:'ingest_html',target_dir:directory})
+  const ingested=a.protect('status')
+  assert.notEqual(ingested.version,first.version);assert.equal(ingested.revision,a.revision())
+  const snap=a.call('design_snapshot',{directory})
+  a.call('design_edit',{directory,schema_version:1,revision:snap.revision,fingerprint:snap.fingerprint,
+    change:{action:'edit',file:'index.html',hash:sha(readFileSync(a.file(file))),target:{id:'headline'},text:'AI 更新'}})
+  const ai=a.protect('status')
+  assert.notEqual(ai.version,ingested.version);assert.match(read(a.file(file)),/AI 更新/)
+
+  const canvas=spawn(binary,[...a.argv,'canvas',directory,'--no-open'],{env:a.env,stdio:['ignore','pipe','inherit']})
+  const exited=once(canvas,'exit')
+  t.after(async()=>{if(canvas.exitCode===null&&canvas.signalCode===null)canvas.kill();await exited})
+  const lines=createInterface({input:canvas.stdout})
+  const {canvas:url}=JSON.parse((await once(lines,'line',{signal:AbortSignal.timeout(10000)}))[0])
+  const state=await (await fetch(url+'state')).json()
+  const response=await fetch(url+'save',{method:'POST',headers:{'Content-Type':'application/json',Origin:new URL(url).origin},
+    body:JSON.stringify({revision:state.revision,fingerprint:state.fingerprint,action:'edit',file:'index.html',
+      hash:state.hashes['index.html'],selector:'#headline',text:'人工更新'})})
+  assert.equal(response.status,200,await response.text())
+  let human
+  for(let attempts=0;attempts<30;attempts++){
+    human=a.protect('status')
+    if(human.version!==ai.version)break
+    await new Promise(resolve=>setTimeout(resolve,100))
+  }
+  assert.notEqual(human.version,ai.version);assert.equal(human.revision,a.revision())
+  assert.equal(read(join(upstream,'index.html')),raw)
+  const recovered=join(dir,'recovered-canvas');restore(a,human,recovered)
+  assert.equal(read(join(recovered,file)),read(a.file(file)))
+  assert.match(read(join(recovered,file)),/人工更新/)
+  assert.ok(!existsSync(join(recovered,'.pm-studio/adoption.json')))
+  assert.ok(!existsSync(join(recovered,'.pm-studio/canvas')))
+})

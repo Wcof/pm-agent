@@ -190,6 +190,10 @@ pub fn plugin_skill_read(input: &WorkbenchPluginSkillReadInput) -> StudioResult<
 pub fn protocol() -> Value {
     json!({
         "protocol": PROTOCOL_VERSION,
+        "request_features": {
+            "expected_project_id": {"requires":"project_root", "scope":"project"},
+            "operation_id": {"action":"create", "kinds":["workbench","project","doc"], "replay":true, "pruned_id":"request_id"}
+        },
         "plugin_protocol": LATEST_PROTOCOL_VERSION,
         "protocol_versions": [1, 2],
         "summary": "PM Studio 4.0 工作台插件协议（protocol 1 全量兼容，protocol 2 增补 MCP 懒启动、Skill 渐进披露、contributes 与沙箱视图）。核心只提供首页、插件宿主和协议；插件贡献消息、待办、Agent 任务、指标、卡片与 AI 工具。",

@@ -23,6 +23,7 @@ const SKIP_DIRS: &[&str] = &[
     "vendor",
 ];
 
+#[derive(Default)]
 pub(crate) struct Walk {
     pub files: Vec<String>,
     limit: usize,
@@ -37,6 +38,7 @@ impl Walk {
             return;
         }
         let Ok(entries) = fs::read_dir(dir) else {
+            self.truncated = true;
             return;
         };
         let mut items: Vec<_> = entries.filter_map(Result::ok).collect();
@@ -47,6 +49,7 @@ impl Walk {
                 return;
             }
             let Ok(kind) = entry.file_type() else {
+                self.truncated = true;
                 continue;
             };
             if kind.is_symlink() {
@@ -249,37 +252,30 @@ fn scan_docs(root: &Path, files: &[String], page_limit: usize) -> Vec<Value> {
     docs
 }
 
-fn is_text_fingerprint(file: &str) -> bool {
-    let lower = file.to_ascii_lowercase();
-    [
-        ".html", ".htm", ".css", ".scss", ".less", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx",
-        ".vue", ".json", ".md", ".txt", ".yaml", ".yml", ".toml", ".xml", ".svg", ".rs", ".go",
-        ".py", ".java", ".kt", ".sql", ".prisma",
-    ]
-    .iter()
-    .any(|extension| lower.ends_with(extension))
-}
-
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// 确定性源指纹：文本文件 ≤2 MiB 直接 sha256（touch 不引起假漂移），大文件计 len。
+/// 确定性源指纹：限额内按字节比较，超额文件显式未知。
 pub(crate) fn compute_source_digest(
     target: &Path,
     files: &[String],
 ) -> (String, BTreeMap<String, String>) {
     let mut fingerprints = BTreeMap::new();
     let mut hasher = Sha256::new();
+    let mut remaining = 128_u64 * 1024 * 1024;
     for file in files {
-        let path = target.join(file);
+        let Ok(path) = crate::workspace::checked_path(target, file) else {
+            continue;
+        };
         let Ok(metadata) = fs::metadata(&path) else {
             continue;
         };
-        let fingerprint = if metadata.len() <= 2 * 1024 * 1024 && is_text_fingerprint(file) {
+        let fingerprint = if metadata.len() <= remaining.min(16 * 1024 * 1024) {
+            remaining -= metadata.len();
             match fs::read(&path) {
                 Ok(bytes) => hex(&Sha256::digest(&bytes)),
-                Err(_) => format!("len:{}", metadata.len()),
+                Err(_) => continue,
             }
         } else {
             format!("len:{}", metadata.len())

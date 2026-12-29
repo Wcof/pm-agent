@@ -9,6 +9,7 @@ use std::{io::Read, path::PathBuf};
 
 #[tokio::main]
 async fn main() {
+    pm_studio::workspace::observe_commits(pm_studio::recovery::after_commit);
     let result = run().await;
     pm_studio::workbench::mcp_client::shutdown_all();
     if let Err(error) = result {
@@ -26,7 +27,7 @@ async fn run() -> StudioResult<()> {
     args.retain(|arg| arg != "--pretty");
     if args.is_empty() || args == ["--help"] {
         println!(
-            "PM Studio\n\npm-studio [--root PATH] [--pretty] studio [PROJECT ...] [--no-open]\npm-studio [--root PATH] [--pretty] tools [--profile core|full]\npm-studio [--root PATH] [--pretty] call TOOL --input JSON|@FILE|-\npm-studio [--root PATH] [--pretty] workbench-data --input JSON|@FILE|-\npm-studio [--root PATH] [--pretty] workbench-action TOOL --input JSON|@FILE|-\npm-studio [--root PATH] canvas DIR [--no-open | --feedback]\npm-studio [--root PATH] serve\npm-studio [--root PATH] [--pretty] diagnostics [--task ID [--run ID]]\npm-studio [--root PATH] observe-hook --input -\npm-studio [--root PATH] studio-set-gate-mode --input JSON|@FILE|-\npm-studio --version\n\n未指定 --root 时使用当前目录。默认输出紧凑 JSON（加 --pretty 格式化输出）。输入 - 从 stdin 读取。工具 schema 可通过 tools 查看。"
+            "PM Studio\n\npm-studio [--root PATH] [--pretty] studio [PROJECT ...] [--no-open]\npm-studio [--root PATH] [--pretty] tools [--profile core|full]\npm-studio [--root PATH] [--pretty] call TOOL --input JSON|@FILE|-\npm-studio [--root PATH] [--pretty] workbench-data --input JSON|@FILE|-\npm-studio [--root PATH] [--pretty] workbench-action TOOL --input JSON|@FILE|-\npm-studio [--root PATH] canvas DIR [--no-open | --feedback]\npm-studio [--root PATH] serve [--human-review]\npm-studio [--root PATH] [--pretty] diagnostics [--task ID [--run ID]]\npm-studio [--root PATH] observe-hook --input -\npm-studio [--root PATH] studio-set-gate-mode --input JSON|@FILE|-\npm-studio [--root PATH] memory-local --input -\npm-studio [--root PATH] protect --input -\npm-studio [--root PATH] review-revision TASK RUN\npm-studio --version\n\n未指定 --root 时使用当前目录。默认输出紧凑 JSON（加 --pretty 格式化输出）。输入 - 从 stdin 读取。工具 schema 可通过 tools 查看。"
         );
         return Ok(());
     }
@@ -46,11 +47,49 @@ async fn run() -> StudioResult<()> {
         std::env::current_dir()?
     };
     match args.as_slice() {
+        [command, task, run] if command == "review-revision" => {
+            let revision = pm_studio::workflow_review::launch_revision(&root, task, run)?;
+            println!(
+                "{}",
+                serde_json::json!({"revision":revision,"algorithm":"project-review-v2"})
+            );
+        }
+        [command, flag, input] if command == "protect" && flag == "--input" && input == "-" => {
+            let request = serde_json::from_str(&read_argument(input)?).map_err(|_| {
+                StudioError::new(
+                    "INVALID_INPUT",
+                    "本机项目保护操作参数无效",
+                    "核对操作名和字段，使用标准输入提交",
+                )
+            })?;
+            println!(
+                "{}",
+                format_json(&pm_studio::recovery::run(&root, request)?, pretty)?
+            );
+        }
+        [command, flag, input]
+            if command == "memory-local" && flag == "--input" && input == "-" =>
+        {
+            let command = serde_json::from_str(&read_argument(input)?).map_err(|_| {
+                StudioError::new(
+                    "INVALID_INPUT",
+                    "本机记忆操作参数无效",
+                    "使用 authorize、revoke、preview 或 migrate",
+                )
+            })?;
+            println!(
+                "{}",
+                format_json(&pm_studio::memory::local::run(&root, command)?, pretty)?
+            );
+        }
         [command, flags @ ..] if command == "studio" => {
             if flags.iter().any(|f| f.starts_with('-') && f != "--no-open") {
                 return Err(usage());
             }
             return pm_studio::studio::launch(&root, flags, explicit_root);
+        }
+        [command] if command == "canvas-committed" => {
+            pm_studio::recovery::after_commit(&root);
         }
         [command] if command == "studio-worker" => {
             return studio_worker::run();
@@ -332,13 +371,19 @@ async fn run() -> StudioResult<()> {
             let profile = api::McpProfile::parse(profile).ok_or_else(usage)?;
             println!("{}", format_json(&api::mcp_tools(profile)?, pretty)?)
         }
-        [command] if command == "serve" => pm_studio::mcp::serve(root).await.map_err(|error| {
-            StudioError::new(
-                "MCP_ERROR",
-                error.to_string(),
-                "检查 MCP 客户端握手与 stdio 配置",
-            )
-        })?,
+        [command, rest @ ..]
+            if command == "serve" && (rest.is_empty() || rest == ["--human-review"]) =>
+        {
+            pm_studio::mcp::serve_configured(root, !rest.is_empty())
+                .await
+                .map_err(|error| {
+                    StudioError::new(
+                        "MCP_ERROR",
+                        error.to_string(),
+                        "检查 MCP 客户端握手与 stdio 配置",
+                    )
+                })?
+        }
         [command, tool, flag, input] if command == "call" && flag == "--input" => {
             let content = read_argument(input)?;
             let arguments = serde_json::from_str(&content)?;

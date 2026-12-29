@@ -1,6 +1,6 @@
 # PM Studio v5.2｜DSH 后续执行方案
 
-2026-12-25 · 起点 `e65884c2984287d7d94b373e4b2ec1401b23dec2` · 首个待办 **01**。本文是 v5.2 剩余工作的唯一执行清单。用户交办实施后按本文接续。编写、阅读或转发方案本身不启动开发，也不授予额外的 Git、宿主或外部写入权限。
+2026-12-25 · 起点 `e65884c2984287d7d94b373e4b2ec1401b23dec2` · 历史起点 **01**。本文保留 v5.2 原执行清单。四份交付物、存量接管和分级评审的后续决定见[产品共识更新](pm-studio-product-consensus.md#pilot-decisions)。首次双项目实测以[整改方案](pm-agent-remediation-plan.md)及[执行提示词](pm-agent-remediation-prompt.md)为准。下文基线与顺序只适用于原 v5.2 工作，不直接复用旧审计命令。编写、阅读或转发方案本身不启动开发，也不授予额外的 Git、宿主或外部写入权限。
 
 [产品共识与决策记录](pm-studio-product-consensus.md)解释取舍，[审查实验](pm-studio-v5-2-product-review.md#L178)给出 T1–T7 的复现输入。原整改方案、修订提案及 v5.1 文档仅作背景。旧编号在下表对照，不要再分别派发。项目约束仍以 [AGENTS.md](../AGENTS.md) 为准。
 

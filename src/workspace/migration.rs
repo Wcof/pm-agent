@@ -34,7 +34,16 @@ pub fn prepare(workspace: &Workspace, input: ImportInput) -> StudioResult<serde_
     let mut records = Vec::new();
     let mut imported = Vec::new();
     for path in input.paths {
-        let content = workspace.read(&path)?;
+        let relative = std::path::Path::new(&path);
+        if relative.starts_with(".pm-studio") || relative.starts_with(&workspace.config().data_root)
+        {
+            return Err(StudioError::new(
+                "IMPORT_SCOPE_OVERLAP",
+                &path,
+                "只导入独立的旧业务材料",
+            ));
+        }
+        let content = discovery::shareable(&path, workspace.read(&path)?)?;
         if content.trim().is_empty() {
             return Err(StudioError::new(
                 "INVALID_IMPORT",
@@ -124,7 +133,7 @@ pub fn prepare(workspace: &Workspace, input: ImportInput) -> StudioResult<serde_
     let existing = memory::records(workspace)?;
     records.retain(|record| !existing.contains_key(&record.id));
     let mut changes = memory::prepare_records(workspace, records)?;
-    let report = serde_json::json!({"schema_version":1,"sources":imported,"mapping":"全文保存为来源，二三级章节与决定、假设表格逐项映射为 proposed 记录","unknown_content":"保留在来源正文中","requires_review":["历史决定的适用范围","演示数据与假设","未验证的原型检查"]});
+    let report = serde_json::json!({"schema_version":1,"sources":imported,"mapping":"本机知识库配置字段省略，其余原文保存为来源，二三级章节与决定、假设表格逐项映射为 proposed 记录","unknown_content":"保留在来源正文中","requires_review":["历史决定的适用范围","演示数据与假设","未验证的原型检查"]});
     let report_id = &digest(&serde_json::to_vec(&report["sources"])?)[..20];
     changes.push(FileChange {
         path: workspace.data_path(&format!("imports/{report_id}.json")),

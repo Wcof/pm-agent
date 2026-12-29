@@ -344,7 +344,27 @@ pub fn record_decide_with_answer(
     answer: Option<&str>,
     rationale: Option<&str>,
 ) -> StudioResult<serde_json::Value> {
+    record_decide_at_revision(root, id, decision, answer, rationale, None)
+}
+
+/// 将人类作答绑定到阅读时的项目修订，避免等待期间的变更被旧答案覆盖。
+pub(crate) fn record_decide_at_revision(
+    root: &std::path::Path,
+    id: &str,
+    decision: &str,
+    answer: Option<&str>,
+    rationale: Option<&str>,
+    expected_revision: Option<&str>,
+) -> StudioResult<serde_json::Value> {
     let workspace = Workspace::open(root)?;
+    let revision = workspace.snapshot()?.revision;
+    if expected_revision.is_some_and(|expected| expected != revision) {
+        return Err(StudioError::new(
+            "REVISION_CONFLICT",
+            id,
+            "待确认内容已变化，重新阅读后再作答",
+        ));
+    }
     let inventory = records(&workspace)?;
     let hit = inventory
         .get(id)
@@ -353,6 +373,25 @@ pub fn record_decide_with_answer(
     let note = rationale.map(str::trim).filter(|text| !text.is_empty());
     let picked = answer.map(str::trim).filter(|text| !text.is_empty());
 
+    if let Some(card) = original.decision_card.as_ref()
+        && card.status == DecisionCardStatus::Answered
+        && card.answer_note.as_deref() == note
+    {
+        let choice = match decision {
+            "answer" => picked,
+            "accept" if card.options.is_empty() => picked.or(Some("accept")),
+            "accept" => picked
+                .or(card.recommended.as_deref())
+                .or(card.proceeded_with.as_deref()),
+            _ => None,
+        };
+        if choice.is_some() && choice == card.answer.as_deref() {
+            return Ok(
+                serde_json::json!({"id":id,"status":original.status,"rationale":original.rationale,
+                "revision":workspace.snapshot()?.revision,"decision_card":card,"diverged_from_proceeded":card.diverged_from_proceeded(),"replayed":true}),
+            );
+        }
+    }
     if decision == "answer" {
         let card = original.decision_card.clone().ok_or_else(|| {
             StudioError::new(
@@ -393,7 +432,7 @@ pub fn record_decide_with_answer(
             .decision_card
             .as_ref()
             .map(|card| card.diverged_from_proceeded());
-        return commit_decided(&workspace, &updated, decision, chosen, diverged);
+        return commit_decided(&workspace, &updated, decision, chosen, diverged, revision);
     }
 
     let next_status = match decision {
@@ -457,6 +496,7 @@ pub fn record_decide_with_answer(
             .decision_card
             .as_ref()
             .map(|c| c.diverged_from_proceeded()),
+        revision,
     )
 }
 
@@ -466,9 +506,9 @@ fn commit_decided(
     decision: &str,
     answer: &str,
     diverged: Option<bool>,
+    revision: String,
 ) -> StudioResult<serde_json::Value> {
     let changes = prepare_records_with_guards(workspace, vec![updated.clone()], false)?;
-    let revision = workspace.snapshot()?.revision;
     let operation_id = format!(
         "record-decide-{}",
         &digest(format!("{}:{decision}:{answer}:{revision}", updated.id).as_bytes())[..20]

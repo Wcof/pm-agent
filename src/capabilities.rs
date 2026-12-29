@@ -1,11 +1,12 @@
 //! 编译时打包的按需方法目录，与宿主报告的实际工具能力匹配。
 
-use crate::{
-    contracts::{FileChange, StudioError, StudioResult, digest},
-    memory::search_terms,
-};
+use crate::contracts::{FileChange, StudioError, StudioResult, digest};
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{LazyLock, OnceLock},
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize, rmcp::schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -54,16 +55,141 @@ pub fn method_tier(id: &str) -> &'static str {
     }
 }
 
-/// 方法随二进制分发，正文只在指定读取时返回。
+// 仅缓存编译时打包的不可变方法，用户项目和检索内容不进进程缓存。
+fn bundled() -> StudioResult<&'static [MethodDescriptor]> {
+    static METHODS: LazyLock<StudioResult<Vec<MethodDescriptor>>> = LazyLock::new(|| {
+        Ok(serde_json::from_str(include_str!(concat!(
+            env!("OUT_DIR"),
+            "/method-catalog.json"
+        )))?)
+    });
+    METHODS.as_deref().map_err(Clone::clone)
+}
+
+/// 对外仍返回独立副本，检索和按需读取直接借用目录。
 pub fn catalog() -> StudioResult<Vec<MethodDescriptor>> {
-    Ok(serde_json::from_str(include_str!(concat!(
-        env!("OUT_DIR"),
-        "/method-catalog.json"
-    )))?)
+    Ok(bundled()?.to_vec())
+}
+
+// 保留完整的英文词、业务缩写和方法 ID。中文连续取 2 至 4 字，既匹配简称也保留短语。
+fn terms(text: &str, mut emit: impl FnMut(&str)) {
+    // A/B 这样的组合有业务含义，单独的 A 或 B 不作为搜索词。
+    for token in text.split(|c: char| !c.is_ascii_alphabetic() && c != '/') {
+        if matches!(token.as_bytes(), [b'a'..=b'z', b'/', b'a'..=b'z']) {
+            emit(token);
+        }
+    }
+    for word in text.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_')) {
+        if word.len() >= 2 && word.bytes().any(|c| c.is_ascii_alphabetic()) {
+            emit(word);
+        }
+    }
+    for run in text.split(|c: char| c.is_ascii() || !c.is_alphanumeric()) {
+        for (start, _) in run.char_indices() {
+            for (end, ch) in run[start..].char_indices().skip(1).take(3) {
+                emit(&run[start..start + end + ch.len_utf8()]);
+            }
+        }
+    }
+}
+
+type Postings = HashMap<String, Vec<(usize, usize)>>;
+const TITLE_WEIGHT: usize = 10;
+
+fn index(methods: &[MethodDescriptor]) -> Postings {
+    let mut postings = Postings::new();
+    for (i, method) in methods.iter().enumerate() {
+        // 只读来源说明中的业务词，历史调度和参考正文不参与打分。
+        let vocabulary = method
+            .references
+            .iter()
+            .find(|r| r.id == "v1-source.md")
+            .and_then(|r| {
+                r.content
+                    .lines()
+                    .find_map(|line| line.strip_prefix("description: "))
+            })
+            .and_then(|line| line.split_once("mentions "))
+            .map_or("", |(_, words)| words)
+            .to_lowercase();
+        let description = format!(
+            "{} {} {}",
+            method.description,
+            method.inputs.join(" "),
+            method.outputs.join(" ")
+        )
+        .to_lowercase();
+        let mut weights = HashMap::new();
+        let mut add = |term: &str, weight: usize| {
+            let entry = weights.entry(term.to_owned()).or_insert(0);
+            *entry = weight.max(*entry);
+        };
+        add(&method.id, 2);
+        terms(&description, |term| add(term, 2));
+        if let Some((title, _)) = description.split_once('。') {
+            terms(title, |term| add(term, TITLE_WEIGHT));
+        }
+        for phrase in vocabulary.split('、') {
+            let phrase = phrase.trim().trim_end_matches('.');
+            terms(phrase, |term| {
+                let weight = match term {
+                    // 历史上下文格式名属于公共输入，不能盖过实际业务目标。
+                    "pmcontext" => 1,
+                    _ if term != phrase => 3,
+                    // 完整缩写优先于复合名称中的单词，如 PRD 和 AI PRD。
+                    _ if term.is_ascii() => 12,
+                    _ => 7,
+                };
+                add(term, weight);
+            });
+        }
+        for (term, weight) in weights {
+            let specificity = if term.is_ascii() {
+                2
+            } else {
+                term.chars().count() - 1
+            };
+            postings
+                .entry(term)
+                .or_default()
+                .push((i, weight * specificity));
+        }
+    }
+    // 按覆盖方法的数量降权。只依赖目录，重复输入或多次提及同一概念不会刷高得分。
+    for entries in postings.values_mut() {
+        let rarity = 1 + (methods.len() / entries.len()).ilog2() as usize;
+        for (_, weight) in entries {
+            *weight *= rarity;
+        }
+    }
+    postings
 }
 
 /// 查询目标与输入，返回摘要而不注入全部方法正文。
 pub fn search(query: &str, limit: usize) -> StudioResult<serde_json::Value> {
+    search_with_steps(query, limit, false)
+}
+
+// 仅在句首明确指出已有材料时分开计分。保留背景命中，后半句缺少
+// 业务对象时仍能借助原材料选法。点名方法的优先级由完整查询决定。
+fn request_parts(query: &str) -> (&str, &str) {
+    let query = query.trim();
+    if let Some((source, request)) = query.split_once(['，', ',', '。', '；', ';', '\n'])
+        && !request.trim().is_empty()
+        && ["根据", "基于", "参考", "按照", "已有", "已经有", "手上有"]
+            .iter()
+            .any(|prefix| source.starts_with(prefix))
+    {
+        return (request, source);
+    }
+    (query, "")
+}
+
+pub(crate) fn search_with_steps(
+    query: &str,
+    limit: usize,
+    include_steps: bool,
+) -> StudioResult<serde_json::Value> {
     if query.trim().is_empty() || !(1..=52).contains(&limit) {
         return Err(StudioError::new(
             "INVALID_INPUT",
@@ -71,53 +197,39 @@ pub fn search(query: &str, limit: usize) -> StudioResult<serde_json::Value> {
             "提供任务目的和 1 至 52 条限制",
         ));
     }
-    let mut terms = search_terms(query);
-    // 中英文相邻时也保留完整 ID 和业务缩写，如「用 /pm-ia梳理」。
-    terms.extend(
-        query
-            .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-' && ch != '_')
-            .filter(|word| word.len() >= 2 && word.bytes().any(|b| b.is_ascii_alphabetic()))
-            .map(str::to_ascii_lowercase),
-    );
-    let mut matches = catalog()?
-        .into_iter()
-        .filter_map(|method| {
-            // 只使用随包来源元数据中的领域词，不把历史流程或参考正文加入搜索结果。
-            let vocabulary = method
-                .references
-                .iter()
-                .find(|r| r.id == "v1-source.md")
-                .and_then(|r| {
-                    r.content
-                        .lines()
-                        .find_map(|line| line.strip_prefix("description: "))
-                })
-                .and_then(|line| line.split_once("mentions "))
-                .map_or("", |(_, terms)| terms);
-            let searchable = format!(
-                "{} {} {} {} {}",
-                method.id,
-                method.description,
-                method.inputs.join(" "),
-                method.outputs.join(" "),
-                vocabulary
-            )
-            .to_lowercase();
-            let named = terms.contains(&method.id)
+    let methods = bundled()?;
+    static INDEX: OnceLock<Postings> = OnceLock::new();
+    let index = INDEX.get_or_init(|| index(methods));
+    let query = query.to_lowercase();
+    let mut scores = vec![0; methods.len()];
+    let mut matched = HashSet::new();
+    let (request, source) = request_parts(&query);
+    // 先算目标，重复出现在材料里的同一个词只计一次。材料中的产出名
+    // 不享受标题级加权，避免背景中的长标题压过实际要做的短任务。
+    for (text, divisor) in [(request, 1), (source, TITLE_WEIGHT)] {
+        terms(text, |term| {
+            if let Some((key, entries)) = index.get_key_value(term)
+                && matched.insert(key.as_str())
+            {
+                for &(i, weight) in entries {
+                    scores[i] += weight.div_ceil(divisor);
+                }
+            }
+        });
+    }
+    // 显式点名始终排在自然语言候选前，保留核心层级和 ID 的稳定同分顺序。
+    let bonus = 1 + scores.iter().max().copied().unwrap_or_default();
+    let mut matches = methods
+        .iter()
+        .zip(scores)
+        .filter_map(|(method, score)| {
+            let named = matched.contains(method.id.as_str())
                 || method
                     .inputs
                     .iter()
-                    .any(|id| id.starts_with("pm-") && terms.contains(id));
-            let score = usize::from(named) * terms.len()
-                + terms
-                    .iter()
-                    .filter(|term| searchable.contains(term.as_str()))
-                    .count();
-            if score == 0 {
-                None
-            } else {
-                Some((score, method))
-            }
+                    .any(|id| id.starts_with("pm-") && matched.contains(id.as_str()));
+            let score = score + usize::from(named) * bonus;
+            (score > 0).then_some((score, method))
         })
         .collect::<Vec<_>>();
     matches.sort_by(|left, right| {
@@ -133,9 +245,27 @@ pub fn search(query: &str, limit: usize) -> StudioResult<serde_json::Value> {
     });
     let total = matches.len();
     matches.truncate(limit);
-    Ok(
-        serde_json::json!({"methods":matches.into_iter().map(|(score,method)|serde_json::json!({"id":method.id,"version":method.version,"module":method.module,"tier":method_tier(&method.id),"description":method.description,"inputs":method.inputs,"outputs":method.outputs,"capabilities":method.capabilities,"score":score})).collect::<Vec<_>>(),"total":total}),
-    )
+    let mut results = Vec::with_capacity(matches.len());
+    for (score, method) in matches {
+        let mut summary = serde_json::json!({
+            "id":method.id,"version":method.version,"module":method.module,
+            "tier":method_tier(&method.id),"description":method.description,
+            "inputs":method.inputs,"outputs":method.outputs,"capabilities":method.capabilities,"score":score
+        });
+        if include_steps && results.is_empty() {
+            summary["steps"] = read_sliced(
+                &method.id,
+                Some(&method.version),
+                None,
+                Some("section"),
+                Some("业务步骤"),
+                None,
+                Some(2400),
+            )?;
+        }
+        results.push(summary);
+    }
+    Ok(serde_json::json!({"methods":results,"total":total}))
 }
 
 /// 读取确切版本，返回完整方法与摘要以便任务复现。
@@ -144,8 +274,8 @@ pub fn read(
     version: Option<&str>,
     reference: Option<&str>,
 ) -> StudioResult<serde_json::Value> {
-    let method = catalog()?
-        .into_iter()
+    let method = bundled()?
+        .iter()
         .find(|method| method.id == id)
         .ok_or_else(|| {
             StudioError::new("METHOD_NOT_FOUND", id, "使用 method_search 查询可用方法")
@@ -169,7 +299,7 @@ pub fn read(
             serde_json::json!({"method_id":method.id,"version":method.version,"reference":item.id,"description":item.description,"content":item.content,"digest":digest(item.content.as_bytes())}),
         );
     }
-    let mut value = serde_json::to_value(&method)?;
+    let mut value = serde_json::to_value(method)?;
     value["references"] = serde_json::json!(method.references.iter().map(|item|serde_json::json!({"id":item.id,"description":item.description,"digest":digest(item.content.as_bytes())})).collect::<Vec<_>>());
     Ok(serde_json::json!({"digest":digest(method.body.as_bytes()),"method":value}))
 }
@@ -434,8 +564,8 @@ pub fn read_sliced(
             "mode 使用 full、outline 或 section",
         ));
     }
-    let method = catalog()?
-        .into_iter()
+    let method = bundled()?
+        .iter()
         .find(|method| method.id == id)
         .ok_or_else(|| {
             StudioError::new("METHOD_NOT_FOUND", id, "使用 method_search 查询可用方法")
@@ -482,13 +612,7 @@ pub fn read_sliced(
         );
     }
     if mode_name == "full" && max_chars.is_none() && method.body.chars().count() <= 16_000 {
-        let mut value = serde_json::to_value(&method)?;
-        value["references"] = serde_json::json!(method
-            .references
-            .iter()
-            .map(|item| serde_json::json!({"id":item.id,"description":item.description,"digest":digest(item.content.as_bytes())}))
-            .collect::<Vec<_>>());
-        return Ok(serde_json::json!({"digest":digest(method.body.as_bytes()),"method":value}));
+        return read(id, version, None);
     }
     let metadata = serde_json::json!({
         "method_id": method.id,

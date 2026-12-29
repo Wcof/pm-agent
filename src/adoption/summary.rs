@@ -1,30 +1,37 @@
 //! v5.1 WP0-A：纳管契约到开局摘要的纯只读投影（阶段推断、漂移、下一步）。
-use super::{AdoptionRecord, data_root_of, read_record, scan, skip_top_for};
+use super::{AdoptionRecord, read_record, scan, skip_top_for};
 use crate::workspace::Workspace;
 use serde_json::{Value, json};
-use std::{fs, path::Path, path::PathBuf};
+use std::{path::Path, path::PathBuf};
 
 /// `project_open(initialize:null).summary.adoption` 与 Studio 概览共用的精简摘要。
 pub fn summary_for_workspace(workspace: &Workspace) -> Option<Value> {
     let record = read_record(workspace.root())?;
-    Some(summary_value(workspace.root(), &record))
+    Some(summary_value(workspace.root(), &record, Some(workspace)))
 }
 
 /// Studio 项目快照用：无纳管契约的老项目返回 null，不改变既有结构。
 pub fn studio_summary(root: &Path) -> Value {
     match read_record(root) {
-        Some(record) => summary_value(root, &record),
+        Some(record) => summary_value(root, &record, Workspace::open_readonly(root).ok().as_ref()),
         None => Value::Null,
     }
 }
 
-fn summary_value(root: &Path, record: &AdoptionRecord) -> Value {
+fn summary_value(root: &Path, record: &AdoptionRecord, workspace: Option<&Workspace>) -> Value {
     let source = PathBuf::from(&record.source_root);
     let source_exists = source.is_dir();
-    let (source_drifted, changed) = if source_exists {
+    let (source_drifted, changed, coverage) = if source_exists {
         let skip = skip_top_for(root, record.same_directory);
         let files = scan::collect_files(&source, 2000, &skip);
         let (_, fingerprints) = scan::compute_source_digest(&source, &files.files);
+        let unreadable = files
+            .files
+            .iter()
+            .any(|path| !fingerprints.contains_key(path));
+        let opaque_large = fingerprints
+            .values()
+            .any(|fingerprint| fingerprint.starts_with("len:"));
         let mut changed = 0usize;
         for (path, fingerprint) in &fingerprints {
             match record.file_fingerprints.get(path) {
@@ -37,17 +44,44 @@ fn summary_value(root: &Path, record: &AdoptionRecord) -> Value {
                 changed += 1;
             }
         }
-        (changed > 0, changed)
+        (
+            (!files.truncated && !unreadable && !opaque_large && !record.summary.files_truncated)
+                .then_some(changed > 0),
+            changed,
+            if unreadable {
+                "unknown"
+            } else if files.truncated || opaque_large || record.summary.files_truncated {
+                "incomplete"
+            } else {
+                "complete"
+            },
+        )
     } else {
-        (false, 0)
+        (None, 0, "unknown")
     };
-    let stage = effective_stage(root, &record.stage);
+    let mut stage = if record.ingested_boards.is_empty() {
+        "bound"
+    } else {
+        "baseline_ingested"
+    };
+    let scope = page_scope(workspace, record, source_drifted == Some(false));
+    if workspace.is_some_and(|ws| has_reverse_docs(ws, record)) {
+        stage = "reverse_drafted";
+    }
+    if !scope.is_empty() && scope.values().all(|v| v["verified"] == true) {
+        stage = if scope.values().all(|v| v["signed"] == true) {
+            "signed"
+        } else {
+            "verified"
+        };
+    }
     json!({
         "source_root": record.source_root,
         "detected_kind": record.detected_kind,
-        "stage": stage,
+        "stage": stage, "pages":scope,
         "source_exists": source_exists,
         "source_drifted": source_drifted,
+        "drift_coverage": coverage,
         "page_count": record.summary.page_count,
         "ingested_boards": record.ingested_boards.len(),
         "canvas_dir": record.canvas_dir,
@@ -55,72 +89,96 @@ fn summary_value(root: &Path, record: &AdoptionRecord) -> Value {
         "external_dep_items": record.external_dep_warnings.iter().take(20).collect::<Vec<_>>(),
         "spa_risk": record.summary.spa_risk,
         "codegraph_available": record.codegraph_available,
-        "next_action": next_action(record, &stage, changed),
+        "next_action": next_action(record, stage, changed, coverage),
     })
 }
 
-fn effective_stage(root: &Path, base: &str) -> String {
-    if base == "verified" || has_approved_signoff(root) {
-        return "verified".into();
+fn page_scope(
+    workspace: Option<&Workspace>,
+    record: &AdoptionRecord,
+    fresh: bool,
+) -> std::collections::BTreeMap<String, Value> {
+    let mut scope = std::collections::BTreeMap::new();
+    let Some(dir) = record.canvas_dir.as_deref() else {
+        return scope;
+    };
+    for board in &record.ingested_boards {
+        scope.insert(
+            format!("{dir}/{}", board.board_file),
+            json!({"registered":false,"verified":false,"signed":false}),
+        );
     }
-    if has_reverse_docs(root) {
-        return "reverse_drafted".into();
+    let Some(ws) = workspace else { return scope };
+    for path in ws.files(&ws.data_path("manifests")).unwrap_or_default() {
+        let Some(id) = path
+            .rsplit('/')
+            .next()
+            .and_then(|p| p.strip_suffix(".json"))
+        else {
+            continue;
+        };
+        let Ok(m) = crate::delivery::read_manifest(ws, id) else {
+            continue;
+        };
+        if m.kind != crate::delivery::ArtifactKind::Prototype {
+            continue;
+        }
+        for page in std::iter::once(&m.path).chain(m.prototype_pages.values()) {
+            if let Some(entry) = scope.get_mut(page) {
+                let ok =
+                    fresh && crate::delivery::status(ws, id).is_ok_and(|v| v["passed"] == true);
+                let signed = ok
+                    && crate::delivery::signoff::view(ws, &m).is_ok_and(|v| {
+                        v["overall"]["decision"] == "approved" && v["overall"]["stale"] == false
+                    });
+                *entry = json!({"registered":true,"artifact":id,"verified":ok,"signed":signed});
+            }
+        }
     }
-    base.to_string()
+    scope
 }
 
-fn has_approved_signoff(root: &Path) -> bool {
-    let directory = root.join(data_root_of(root)).join("signoffs");
-    let Ok(entries) = fs::read_dir(directory) else {
+fn has_reverse_docs(ws: &Workspace, record: &AdoptionRecord) -> bool {
+    let mut list = false;
+    let mut flow = false;
+    let mut prd = false;
+    let Ok(paths) = ws.files(&ws.data_path("artifacts")) else {
         return false;
     };
-    entries.filter_map(Result::ok).any(|entry| {
-        let path = entry.path();
-        if path.extension().and_then(|value| value.to_str()) != Some("json") {
-            return false;
+    for path in paths {
+        if !path.ends_with(".md")
+            || ["/reviews/", "/deliveries/", "/.evidence/"]
+                .iter()
+                .any(|s| path.contains(s))
+        {
+            continue;
         }
-        fs::read_to_string(path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-            .is_some_and(|value| value["overall"]["decision"] == "approved")
-    })
-}
-
-fn has_reverse_docs(root: &Path) -> bool {
-    fn visit(directory: &Path, depth: usize) -> bool {
-        if depth > 6 {
-            return false;
-        }
-        let Ok(entries) = fs::read_dir(directory) else {
-            return false;
-        };
-        for entry in entries.filter_map(Result::ok) {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') || name == "node_modules" {
-                continue;
-            }
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            if kind.is_dir() && visit(&entry.path(), depth + 1) {
-                return true;
-            }
-            let lower = name.to_ascii_lowercase();
-            if kind.is_file()
-                && lower.ends_with(".md")
-                && (lower.contains("prd") || lower.contains("feature-list"))
-            {
-                return true;
-            }
-        }
-        false
+        let Ok(text) = ws.read(&path) else { continue };
+        list |= !crate::doc::feature_rows(&text).is_empty();
+        flow |= crate::doc::has_process(&text);
+        prd |= crate::doc::has_prd_rules(&text)
+            && (record.ingested_boards.is_empty()
+                || record
+                    .ingested_boards
+                    .iter()
+                    .any(|b| text.contains(&b.board_file)));
     }
-    visit(&root.join(data_root_of(root)).join("artifacts"), 0)
+    list && flow && prd
 }
 
-fn next_action(record: &AdoptionRecord, stage: &str, changed: usize) -> String {
+fn next_action(record: &AdoptionRecord, stage: &str, changed: usize, coverage: &str) -> String {
+    if stage == "signed" {
+        return "当前导入页面已签收".into();
+    }
     if stage == "verified" {
-        return "已完成验收；后续需求按增量方式处理".into();
+        return "当前导入页面已验证，待人工签收".into();
+    }
+    if coverage == "unknown" {
+        return "上游源目录不可读或已丢失，当前变化范围未知；重新指定可读源目录后再定向复核".into();
+    }
+    if coverage == "incomplete" {
+        return "上游扫描达到范围限制，部分来源未覆盖；缩小到本次目录后调用 check_drift 定向复核"
+            .into();
     }
     if changed > 0 {
         return format!(

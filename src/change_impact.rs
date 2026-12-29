@@ -1,5 +1,7 @@
 //! 只读的 A 面影响域分析：把页面、PRD、规则、联动页和验证用例连成一张局部地图。
 
+mod links;
+pub(crate) mod navigation;
 use crate::{
     contracts::{StudioError, StudioResult},
     workspace::Workspace,
@@ -28,6 +30,11 @@ pub struct ChangeImpactInput {
     pub rule_ids: Vec<String>,
     #[serde(default)]
     pub doc_path: Option<String>,
+    pub feature_id: Option<String>,
+    pub flow_id: Option<String>,
+    pub node_id: Option<String>,
+    pub anchor: Option<String>,
+    pub selector: Option<String>,
     #[serde(default)]
     pub change_kind: Option<ChangeKind>,
     /// 可选：按已变更文件路径计算知识记录与产物影响（兼容旧 impact 工具）。
@@ -44,9 +51,11 @@ struct PageMeta {
 
 #[derive(Clone, Default)]
 struct CaseInfo {
+    owner: String,
     id: String,
     check: String,
     selectors: BTreeSet<String>,
+    controls: BTreeSet<String>,
     open_pages: BTreeSet<String>,
     covered_pages: BTreeSet<String>,
     covered_rules: BTreeSet<String>,
@@ -223,7 +232,16 @@ fn section_value(section: &Value, kind: &str, board: Option<&str>) -> Value {
 
 /// 确定性只读分析：不调用模型、不写文件、不执行项目内代码。
 pub fn analyze(workspace: &Workspace, input: &ChangeImpactInput) -> StudioResult<Value> {
-    if input.target_pages.is_empty()
+    let by_link = input.feature_id.is_some() || input.flow_id.is_some() || input.anchor.is_some();
+    if input.node_id.is_some() && input.flow_id.is_none() {
+        return Err(StudioError::new(
+            "INVALID_INPUT",
+            "节点缺少流程 ID",
+            "同时给出 flow_id 和 node_id",
+        ));
+    }
+    if !by_link
+        && input.target_pages.is_empty()
         && input.rule_ids.is_empty()
         && input.change_kind.is_none()
         && input.changed_files.is_empty()
@@ -234,7 +252,8 @@ pub fn analyze(workspace: &Workspace, input: &ChangeImpactInput) -> StudioResult
             "调用 change_impact 时传入 target_pages，例如 [\"create\"]",
         ));
     }
-    if !input.changed_files.is_empty()
+    if !by_link
+        && !input.changed_files.is_empty()
         && input.target_pages.is_empty()
         && input.rule_ids.is_empty()
         && input.change_kind.is_none()
@@ -260,6 +279,7 @@ pub fn analyze(workspace: &Workspace, input: &ChangeImpactInput) -> StudioResult
     let mut rule_pages: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut prototypes = Vec::new();
     let mut document_paths = Vec::new();
+    let mut stale_rules = BTreeSet::new();
     for (_, manifest) in &manifests {
         match manifest["kind"].as_str() {
             Some("prototype") => prototypes.push(manifest.clone()),
@@ -296,12 +316,15 @@ pub fn analyze(workspace: &Workspace, input: &ChangeImpactInput) -> StudioResult
                     }
                 }
             }
+        }
+        if matches!(manifest["kind"].as_str(), Some("prototype" | "document")) {
             for rule in manifest["business_rules"].as_array().into_iter().flatten() {
                 if let Some(id) = rule["id"].as_str() {
-                    rules.insert(
-                        id.to_owned(),
-                        rule["decision"].as_str().unwrap_or("").to_owned(),
-                    );
+                    let decision = rule["decision"].as_str().unwrap_or("");
+                    if rules.get(id).is_some_and(|other| other != decision) {
+                        stale_rules.insert(id.to_owned());
+                    }
+                    rules.insert(id.to_owned(), decision.to_owned());
                     rule_pages.entry(id.to_owned()).or_default();
                 }
             }
@@ -310,33 +333,9 @@ pub fn analyze(workspace: &Workspace, input: &ChangeImpactInput) -> StudioResult
                 .into_iter()
                 .flatten()
             {
-                let Some(id) = case["id"].as_str() else {
+                let Some(info) = CaseInfo::from_case(manifest, case) else {
                     continue;
                 };
-                let covers = strings(case, "covers");
-                let mut info = CaseInfo {
-                    id: id.to_owned(),
-                    check: case["check"].as_str().unwrap_or("").to_owned(),
-                    ..CaseInfo::default()
-                };
-                for cover in &covers {
-                    if let Some(page) = cover.strip_prefix("page:") {
-                        info.covered_pages.insert(page.to_owned());
-                    }
-                    if let Some(rule) = cover.strip_prefix("rule:") {
-                        info.covered_rules.insert(rule.to_owned());
-                    }
-                }
-                for step in case["steps"].as_array().into_iter().flatten() {
-                    if step["action"].as_str() == Some("open")
-                        && let Some(page) = step["page"].as_str()
-                    {
-                        info.open_pages.insert(page.to_owned());
-                    }
-                    if let Some(selector) = step["selector"].as_str() {
-                        info.selectors.insert(selector.to_owned());
-                    }
-                }
                 for rule in &info.covered_rules {
                     let pages = rule_pages.entry(rule.clone()).or_default();
                     pages.extend(info.covered_pages.iter().cloned());
@@ -347,6 +346,7 @@ pub fn analyze(workspace: &Workspace, input: &ChangeImpactInput) -> StudioResult
         }
     }
 
+    let mut links = links::Relations::collect(workspace, &manifests, &mut pages, &mut rules)?;
     let all_rule_ids: BTreeSet<String> = rules.keys().cloned().collect();
     let mut target_pages = Vec::new();
     let mut unknown_pages = Vec::new();
@@ -416,6 +416,20 @@ pub fn analyze(workspace: &Workspace, input: &ChangeImpactInput) -> StudioResult
             }
         }
         target_pages.sort();
+    }
+    let reach = links.trace(input, &target_pages, &explicit_rules);
+    if by_link {
+        for page in pages.keys() {
+            if reach.contains(&format!("page:{page}")) && !target_pages.contains(page) {
+                target_pages.push(page.clone());
+            }
+        }
+        explicit_rules.extend(
+            rules
+                .keys()
+                .filter(|id| reach.contains(&format!("rule:{id}")))
+                .cloned(),
+        );
     }
     let target_set: BTreeSet<String> = target_pages.iter().cloned().collect();
     let has_existing =
@@ -506,6 +520,12 @@ pub fn analyze(workspace: &Workspace, input: &ChangeImpactInput) -> StudioResult
         }
     }
     related_rules.extend(mentioned_rules);
+    related_rules.extend(
+        rules
+            .keys()
+            .filter(|id| reach.contains(&format!("rule:{id}")))
+            .cloned(),
+    );
     for rule in &related_rules {
         if let Some(section) = rule_sections.get(rule)
             && !prd_sections
@@ -519,8 +539,23 @@ pub fn analyze(workspace: &Workspace, input: &ChangeImpactInput) -> StudioResult
 
     let mut edges = BTreeSet::new();
     let mut asset_pages: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut control_gaps = None;
     for page in pages.values() {
-        let text = workspace.read(&page.path).unwrap_or_default();
+        let text = workspace.read(&page.path);
+        if target_set.contains(&page.id) {
+            let selected = input
+                .selector
+                .as_deref()
+                .filter(|_| input.target_pages.len() == 1 && target_set.len() == 1);
+            links::check_controls(
+                page,
+                text.as_deref().ok(),
+                selected,
+                &cases,
+                &mut control_gaps,
+            );
+        }
+        let text = text.unwrap_or_default();
         let references = attribute_references(&text);
         for reference in &references {
             if let Some(other) = referenced_page(reference, &pages)
@@ -578,7 +613,8 @@ pub fn analyze(workspace: &Workspace, input: &ChangeImpactInput) -> StudioResult
     let related_cases: Vec<&CaseInfo> = cases
         .iter()
         .filter(|case| {
-            case.open_pages.iter().any(|page| target_set.contains(page))
+            reach.contains(&format!("case:{}:{}", case.owner, case.id))
+                || case.open_pages.iter().any(|page| target_set.contains(page))
                 || case
                     .covered_pages
                     .iter()
@@ -600,7 +636,7 @@ pub fn analyze(workspace: &Workspace, input: &ChangeImpactInput) -> StudioResult
     let verification_cases: Vec<Value> = related_cases
         .iter()
         .map(|case| {
-            let mut item = json!({"id": case.id, "check": case.check, "selectors": case.selectors});
+            let mut item = json!({"id": case.id, "artifact_id":case.owner, "check": case.check, "selectors": case.selectors});
             if case
                 .selectors
                 .iter()
@@ -615,35 +651,61 @@ pub fn analyze(workspace: &Workspace, input: &ChangeImpactInput) -> StudioResult
     let has_cross_page_rule = explicit_rules
         .iter()
         .any(|rule| rule_pages.get(rule).is_some_and(|pages| pages.len() > 1));
-    let tier = if input.change_kind == Some(ChangeKind::NewFeature) || !has_existing {
+    let doc_only = target_pages.is_empty()
+        && input.doc_path.is_some()
+        && input.anchor.is_some()
+        && input.change_kind == Some(ChangeKind::UiOnly)
+        && input.rule_ids.is_empty()
+        && input.changed_files.is_empty()
+        && input.feature_id.is_none()
+        && input.node_id.is_none()
+        && input.flow_id.is_none();
+    let tier = if doc_only {
+        "ui_local"
+    } else if input.change_kind == Some(ChangeKind::NewFeature) || !has_existing {
         "full_delivery"
     } else if input.change_kind == Some(ChangeKind::UiOnly) && !has_cross_page_rule {
         "ui_local"
     } else {
         "scoped_change"
     };
-    let page_list = if target_pages.is_empty() {
-        "<page>".to_owned()
-    } else {
-        target_pages.join(",")
-    };
+    let page_list = target_pages.join(",");
     let (tier_reason, minimal_action_path) = match tier {
+        "ui_local" if doc_only => (
+            "现有文档章节，须对照实际差异",
+            "核对改前原稿、文档修订及受影响的规则和用例".to_owned(),
+        ),
         "ui_local" => (
             "change_kind=ui_only 且未命中跨页逻辑规则",
             format!(
-                "免改 PRD、免走调研四阶段：直接改目标页 → verify-browser --preview --page {page_list} 预检 → artifact_register(refresh_digests: true) 封板"
+                "先核实仅有视觉差异，再改目标页 → verify-browser --preview --page {page_list} 预检 → artifact_register(refresh_digests: true) 封板"
             ),
         ),
         "full_delivery" => (
-            "change_kind=new_feature 或无现有原型，走完整四阶段交付",
-            "走完整四阶段交付".to_owned(),
+            "change_kind=new_feature 或无现有原型，核实交付范围",
+            "按实际范围补充研究、设计和验证".to_owned(),
         ),
         _ => (
             "命中业务规则/上下游页面或包含交互逻辑变更：只更新受影响 PRD 章节 + 受影响页面 + 同步更新受影响用例 → 局部验证后封板",
             "只更新受影响 PRD 章节 + 受影响页面 + 同步更新受影响用例 → 局部验证后封板".to_owned(),
         ),
     };
-    let mut warnings = Vec::new();
+    let mut warnings = links.gaps;
+    if let Some(gaps) = &mut control_gaps
+        && !gaps.is_empty()
+    {
+        warnings.push("页面原稿无法唯一定位操作入口，不代表取消功能。核对动态显示、替代入口和原承诺，按原用例实测".into());
+        if gaps.len() > 64 {
+            gaps.truncate(64);
+            warnings.push("操作入口缺口超过 64 项，请按单页核对".into());
+        }
+    }
+    if input.selector.is_some() {
+        warnings.push("选区缺少稳定业务映射，已回退到页面核查".to_string());
+    }
+    if reach.len() <= 1 {
+        warnings.push("未建立关联，仍需核实影响范围".to_string());
+    }
     for case in &related_cases {
         for selector in &case.selectors {
             if fragile_selector(selector) {
@@ -654,14 +716,19 @@ pub fn analyze(workspace: &Workspace, input: &ChangeImpactInput) -> StudioResult
             }
         }
     }
-    if target_pages.is_empty() {
+    if tier == "full_delivery" && target_pages.is_empty() {
         warnings.push("未定位现有原型页面，按 full_delivery 处理".into());
     }
+    stale_rules.extend(links::stale_rules(workspace, &manifests, &related_rules)?);
     let business_rules: Vec<Value> = related_rules
         .iter()
         .map(|id| {
             let mut value =
                 json!({"id": id, "decision": rules.get(id).cloned().unwrap_or_default()});
+            if stale_rules.contains(id) {
+                value["decision"] = Value::Null;
+                warnings.push(format!("规则 {id} 的登记、原稿或依据已不一致，需重新核实"));
+            }
             if let Some(title) = rule_titles.get(id) {
                 value["title"] = json!(title);
             }
@@ -671,7 +738,22 @@ pub fn analyze(workspace: &Workspace, input: &ChangeImpactInput) -> StudioResult
             value
         })
         .collect();
+    let review_policy = links::review(
+        workspace,
+        input,
+        doc_only,
+        tier,
+        &target_pages,
+        &pages,
+        &manifests,
+    );
     let mut result = json!({
+        "paths":links.paths, "direct":links.direct, "indirect":links.indirect,
+        "required":links.required, "source_pages":links.imported,
+        "coverage":"仅按当前原稿和登记关系追溯，共页与间接关系仅作候选",
+        "selection_scope":if input.selector.is_some(){Some("page")}else{None},
+        "review_required": review_policy.required,
+        "review_policy": review_policy.to_value(),
         "target_pages": target_pages,
         "change_kind": input.change_kind,
         "change_tier": tier,
@@ -688,6 +770,9 @@ pub fn analyze(workspace: &Workspace, input: &ChangeImpactInput) -> StudioResult
         "warnings": warnings,
         "doc_paths": documents,
     });
+    if let Some(gaps) = control_gaps {
+        result["control_gaps"] = json!(gaps);
+    }
     if !input.changed_files.is_empty() {
         result["knowledge_impact"] =
             crate::delivery::impact(workspace, input.changed_files.clone())?;

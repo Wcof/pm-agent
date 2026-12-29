@@ -2,13 +2,19 @@
 
 ## 当前状态
 
-**v5.2 接续**　[DSH 执行方案](docs/pm-studio-v5-2-dsh-execution.md) 已合并原整改方案与自主交付修订。基线 `e65884c` 已完成 R1–R3 和 M-R，后续从 01 核对，M-A、M-B 待验。讨论先读[产品决策与复议条件](docs/pm-studio-product-consensus.md#decisions)，带新案例回到[待验证问题](docs/pm-studio-product-consensus.md#open)。
+**独立 PM Agent**　通用 Skill、CLI 和 stdio MCP 是当前交付入口。按[独立安装](INSTALL.md#独立安装)使用本地版，工作台仅维护兼容。已验证的方法检索、跨会话纠错和交付耗时见[本轮实测](docs/pm-agent-optimization-acceptance.md)。
+
+**既有宿主兼容**　[第 2.1 版独立运行与能力复用](docs/pm-agent-independent-reuse-acceptance.md)已完成 PM 本地整改。DeepSeek Harness 桌面已验证转交、撤权、改稿与工作台刷新优化。完整停止与回执证据仍待核对。
+
+**工程预验收**　[整改方案](docs/pm-agent-remediation-plan.md) 第 1 至 4 节已实施。本仓 R1–R5、L1–L5、A1–A5 及 G2–G4 通过。当前 Codex 经 CLI 和独立会话完成 G1，正式评审回执及整轮状态可复核，未签收。历史 M-A-Core 的独立要求保留。用户取消本轮第 5 节真实项目试点。基线 `22e2182`，见[本轮验收记录](docs/pm-agent-remediation-acceptance.md)、[执行提示词](docs/pm-agent-remediation-prompt.md)及[已确认的产品边界](docs/pm-studio-product-consensus.md#pilot-decisions)。
+
+**v5.2 历史安排**　[DSH 执行方案](docs/pm-studio-v5-2-dsh-execution.md) 已合并原整改方案与自主交付修订。基线 `e65884c` 已完成 R1–R3 和 M-R，M-A、M-B 仍需各自的验收证据。讨论先读[产品决策与复议条件](docs/pm-studio-product-consensus.md#decisions)，带新案例回到[待验证问题](docs/pm-studio-product-consensus.md#open)。
 
 2026-12-26 用户调整验收依赖：**M-A 拆为 M-A-Core 与 M-A-Compatibility**。核心能力与生态兼容性分离——钉钉授权、指定网页、Claude Code / Codex 双宿主、跨模型交叉评审都只属兼容性专项，缺环境时独立挂起，不阻塞核心开发与 M-A-Core。04 核心来源验收可用项目内测试材料、本地 Markdown、合成会议纪要、公开可访问网页和隔离测试项目；06 可用当前 DSH 宿主的独立会话或独立 Agent 验证评审机制（相同模型不得冒充不同模型）。M-A-Core 通过后允许继续 09、10 和 M-B。口径已同步到 [DSH 执行方案](docs/pm-studio-v5-2-dsh-execution.md#验收依赖调整2026-12-26-用户明确优先于本文旧口径)。
 
-当前源码与本机调试构建为 5.0.0（v5.1 的 WP1 决策分级、单一实用默认模式、WP0-A 与 WP0-B 已完成）：MCP 默认直出 **10 核心工具**（紧凑 JSON **7,471 B** ≤ 7,500 B），标准 Catalog **41 工具** + **18 隐藏兼容别名**（全部 54 个历史工具名 100% 受理），0 悬空 `$ref`、0 枚举损坏；`pm_tool_search` 升级为完整描述 + 中文同义词分词排序（15/15 Top-1 命中）；`SKILL.md` 3,991 B + `workflow.md` 10,647 B = **14,638 B**（≤ 15,000 B），确立“过程自由、结果强校验”；巨型模块 `src/api` / `src/doc` / `src/workbench` 拆目录并下沉带 PID 锁的 `review_cart.rs`；Studio 前后端硬隔离（浏览器资产 0 处 `node:*` 导入）并拆分 `prd_view` / `verify_view` / `studio.css`；新增常驻 `studio-worker` IPC（`studio-project-summary` **4.9×**、`studio-review-cart read` **19.4×**）；上线 `scripts/check_architecture_guard.mjs` 架构守卫。详见 [v5.0 实施方案](docs/pm-studio-v5-0-decoupling-and-autonomy-plan.md)。
+当前源码版本为 5.0.0。本轮实际构建与计数见[验收记录](docs/pm-agent-remediation-acceptance.md)。以下是拆分前的阶段记录（v5.1 的 WP1 决策分级、单一实用默认模式、WP0-A 与 WP0-B 已完成）：MCP 默认直出 **10 核心工具**（紧凑 JSON **7,471 B** ≤ 7,500 B），标准 Catalog **41 工具** + **18 隐藏兼容别名**（全部 54 个历史工具名 100% 受理），0 悬空 `$ref`、0 枚举损坏；`pm_tool_search` 升级为完整描述 + 中文同义词分词排序（15/15 Top-1 命中）；`SKILL.md` 3,991 B + `workflow.md` 10,647 B = **14,638 B**（≤ 15,000 B），确立“过程自由、结果强校验”；巨型模块 `src/api` / `src/doc` / `src/workbench` 拆目录并下沉带 PID 锁的 `review_cart.rs`；Studio 前后端硬隔离（浏览器资产 0 处 `node:*` 导入）并拆分 `prd_view` / `verify_view` / `studio.css`；新增常驻 `studio-worker` IPC（`studio-project-summary` **4.9×**、`studio-review-cart read` **19.4×**）；上线 `scripts/check_architecture_guard.mjs` 架构守卫。详见 [v5.0 实施方案](docs/pm-studio-v5-0-decoupling-and-autonomy-plan.md)。
 
-用 `./target/debug/pm-studio studio` 打开工作台，从「项目」进入已安装的项目。人的待办、Agent 任务和派单分别记录进度。工作台通过插件提供概览、调研、清单、流程、文档、原型和验收入口，执行记录在「引擎 / 调试」。详见 [工作台与插件协议](.agents/skills/pm-studio/references/workbench.md)。
+工作台已迁至 Persons Studio，需另行验收。从「项目」进入已安装的项目。人的待办、Agent 任务和派单分别记录进度。工作台通过插件提供概览、调研、清单、流程、文档、原型和验收入口，执行记录在「引擎 / 调试」。详见 [工作台与插件协议](.agents/skills/pm-studio/references/workbench.md)。
 
 原 2.6.0 项目浏览、任务、文档、原型与自研画布能力保留；项目格式与旧任务约定不变。按 [8 项用户目标](docs/implementation.md#2026-12-13-目标复核) 继续验收。[会议室预约](examples/room-booking/README.md) 已复核 PRD、可运行原型和自研画布的四个状态。原型统一由自研内置画布承载，外部 Penpot 通道及手册已移除；AtomCode 保留安装适配与本地会话发现，不再列入验收范围。原 Demo 和 plan 的 2.3.2 安装保持原状。本轮 [跨模型研究](docs/pm-studio-harness-research.md) 发现简化材料不能保证规则应用正确，已补上失败断言定位及样例验收漏项。真实多模型交付仍待验证。
 
@@ -18,7 +24,7 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 通用前置 Skill 位于 `.agents/skills/pm-studio/`，通过 `npx skills add Wcof/PMStudio --skill pm-studio` 分发，随包携带安装、宿主和任务协议。宿主按工具能力选择 CLI 或 MCP，模型提供方与宿主分别识别。体验版本 `bb96c1e` 已推送至 GitHub `main`，远端 CI、Skill 安装、远端源码构建及 CLI 接续均已通过。
 
-当前工作区已修复首次接入及重装缺口，覆盖七种宿主配置与双启动入口。WorkBuddy 桌面已在原生 MCP 管理中显示服务与信任按钮；DeepSeek 的默认 profile 已补入 MCP 管理器注册，当前安装包无 Hook 桥接插件，使用显式 CLI 检查。`plan` 已在此前版本重装并通过只读核验；本轮尚未提交或推送，GitHub 安装入口仍为此前版本。宿主真实模型调用、自然语言触发和 Hook 事件继续单独验收。
+宿主优先级按用户指定为 Cloud（暂按 Claude Code 理解，名称待确认）、Codex、DeepSeek Harness、WorkBuddy。以上为历史接入安排，当前优先验证独立 Agent。随包安装器覆盖七种宿主，DeepSeek Harness 支持桌面组合包、Web 与 headless 的 MCP 和原生 Hook，三种入口均已验证同轮续跑。模型与界面覆盖范围见[宿主验收记录](docs/pm-studio-runtime-observation.md#deepseek-harness-030-rc5)。本轮交付位于本地工作区。
 
 `plan` 最近安装的 2.3.2 已修复共享规则契约、纯布尔证据放行、缺执行步骤及无引文审阅漏洞；此前 PRD／Demo 在新核心下均未通过，原案例保留。本地 MCP／CLI、Hook 和交付门禁探针已修复旧任务缺文件中断 Hook 起点、Buddy 拒绝输出未触发阻断的问题；当前源码继续增强运行关联。继承研究、离线设计、按需求确定页数及默认桌面 1920×1080。详见 [生成质量修复记录](docs/pm-studio-generation-quality.md) 与 [运行观测说明](docs/pm-studio-runtime-observation.md)。
 
@@ -30,32 +36,59 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 ## 进行中与阻塞
 
-- 2026-12-28 20:57 [D12 独立使用](docs/pm-studio-product-consensus.md#standalone)的会话确认待实现。当前正式决策卡作答与签收仍走工作台。需在无 Persons Studio 的真实宿主会话中验证直接作答、部分认可、打回修改和跨会话接续，确认仅查看不签收、版本变化后旧签收失效、切换入口无需重复确认。
-- 3.0 工作台已完成核心、首页、插件协议、示例、AI 接入与 DSH 适配 bundle；插件市场/远程插件、进程插件强隔离、首页卡片自定义布局和 DSH 桌面真实安装后的槽位渲染/工具调用仍待后续验收。
+- 2026-12-29 12:18 [独立 PM Agent 优化目标](goals/20261229-1045-pm-agent-optimization.md)继续推进。普通文案修订整段本地计时约快 1.03 倍，换说法题首选少命中 1 道。整体 100 倍未证实，代表性任务与计量口径待确认。未恢复已取消的真实项目试点。
+- [D12 独立使用](docs/pm-studio-product-consensus.md#standalone)已支持用户在受信宿主配置中启用 MCP 表单。真实桌面宿主的本人交互和跨入口复核仍待实测。详见[独立化计划](goals/20261229-1515-standalone-agent.md)与[使用条件](INSTALL.md#会话人工确认)。
+- 2026-12-28 19:50 工作台侧已验证过期与撤权后同单换人、跨项目并发、改稿后签收失效和独立规则保留。完整停止与回执证据仍待核对。
+- Codex 原生 MCP 已在隔离安装项目完成 `project_open`，原生 Hook 的两条定义均等待宿主信任，续跑未验。Claude Code 可连接 MCP 并触发 `UserPromptSubmit`，账号授权过期阻断模型调用。M-B 的其他工作台验收和 M-A-Compatibility 的双宿主、跨模型、外部来源单列。用户取消本轮真实项目试点。见[宿主与工作台补验](docs/pm-agent-unified-memory-recovery-acceptance.md#宿主与工作台补验)。
+- Persons Studio 维护的 DSH 工作台面板仍待界面验收。3.0 工作台的插件市场、远程插件、进程强隔离和首页卡片自定义布局待后续验收。
 - 2.5.0 接入静态 HTML 与本地资源。旧版安装器未完整留存，隔离升级使用实际 2.4.0 程序与模拟版本 1 工作区。候选核验后多文件配置写入中断的恢复仍待验证。任意动态组件反向编辑、外部设计包互导、开发服务器接入和全插件等价性未完成。真实宿主跨模型交付与视觉盲评尚缺。
 
-- 2.3.4 运行关联、2.3.3 视觉证据及此前 Hook／共享规则门禁已完成对应自动化，真实宿主加载新探针与完整续跑仍待验收。内置设计与离线协议保留禁网及分发证据。真实模型从一句话生成到外部研究、原型视觉与业务闭环的完整效果尚未重新验收，H5／小程序／App 目标环境实测也未完成。机器验证不能证明宿主诚实浏览或独立判断审美，旧开放平台任务保持待复核状态。本轮未提交／推送，远端 Skill 安装仍不能获得本地改动。
+- 2.3.4 运行关联、2.3.3 视觉证据及此前 Hook／共享规则门禁已完成对应自动化，DeepSeek Harness 的真实模型续跑已通过，其他宿主按下列状态验收。内置设计与离线协议保留禁网及分发证据。真实模型从一句话生成到外部研究、原型视觉与业务闭环的完整效果尚未重新验收，H5／小程序／App 目标环境实测也未完成。机器验证不能证明宿主诚实浏览或独立判断审美，旧开放平台任务保持待复核状态。
 
-- 通用入口真实会话仍未全部验收。`plan` 的 Claude Code 等待批准，Codex 原生命令仍未发现项目服务。2026-12-05 WorkBuddy 会话已实际加载 Skill 并执行 60 次 MCP 调用；原生 Hook 因旧任务缺文件而失败。新 Hook 已通过本机发行包解析器验证（blocking=true）和标记为 verification 的手动回放；尚未观察重装后完整宿主续跑，diagnostics 不将安装／回放视为真实使用。ZCode／DeepSeek 界面与其他宿主模型触发、Hook 事件待验收；Carnis 身份待确认。详见 `plan/.pm-studio/ACCEPTANCE.md` 及运行观测说明。
-- 跨宿主、跨模型实测受环境阻塞。Codex 探针已启动服务并发现工具，但实际调用返回 `MCP tool call requires approval, but approval policy is never`。Claude Code 返回 `401 Invalid API key`。A08 的两个真实模型独立会话接续尚未通过。探针证据位于 `.tmp/pm-studio-development/`。
+- DeepSeek Harness 的隔离桌面要求登录或添加 API Key。已通过 Electron 宿主与 Web 的本地固定响应测试，以及 headless 的在线模型测试。登录后的桌面插件界面和在线模型对话待验。WorkBuddy 已有 60 次 MCP 调用与新版 Stop 解析结果，按本轮安排暂停真实会话续跑验收。ZCode 界面仍待验收，Carnis 身份待确认。详见[运行观测说明](docs/pm-studio-runtime-observation.md)。
+- 跨宿主、跨模型实测受环境阻塞。A08 的两个真实模型独立会话接续尚未通过。历史探针证据位于 `.tmp/pm-studio-development/`。
 - 旧能力完整迁移继续按设计推进。52 项方法及参考已打包，V1 配置发现和字段映射已通过真实材料导入。旧 Python 原型检查、Pencil／Scaffold 全量等价行为和真实模型效果尚未全部完成。179 个场景已用 2.0 方法检索实际调用，尚缺各自端到端交付。旧 `skills/`、`hooks/` 与 `evals/` 保留为迁移基线，当前分发入口为 Rust 程序。
 - Codex 桌面仍登记旧目录，需要从 `/Users/ldh/Downloads/project/PMStudio` 重新打开项目。
 - 默认编译器为 rustc 1.96.0。2.3.6 另用临时 RUSTUP_HOME、禁用自更新的 1.89.0 环境做最低版本检查，保留日志，已清理本轮隔离编译副本。此前 rustup 自更新记录见实施清单。
 
 ## 最近完成
 
+- 2026-12-29 独立入口补齐项目查询、任务分页与损坏记录检查、会话决策和版本签收。标准目录 42 项，MCP 核心仍为 10 项。真实 CLI 和模拟 MCP 客户端已覆盖独立安装、接续、拒绝代答、并发改稿、部分签收、打回及失效。[复测范围](docs/pm-agent-independent-execution.md#收尾复测)。
+
+- 2026-12-29 18:00 将 `Wcof/anglerfish` 的 `da36ab8` 快进合并到 `main` 后删除本地源分支。保留原工作树目录、已有未提交改动及宿主兼容，合并安装器重叠时同时保留 `standalone` 与 `cli` 入口。未推送远端。
+- 2026-12-29 17:24 新增单独使用 `--hosts cli` 的安装方式，复用现有安装和协议探测流程，不生成宿主配置。同步中英文用法及安装手册。
+- 2026-12-29 14:11 按用户授权清理约 8.56 GiB 过期构建与测试数据，包括临时链接对象、旧增量会话、重复构建副本、已结束隔离项目与历史压力样本。保留主 target 缓存、当前及必要旧版对照程序、最新测试结果、生成脚本和验收报告。清单与清理前后校验位于 `.tmp/cleanup-20261229/`。
+- 2026-12-29 13:52 独立 Agent 的任务发现与接续已验证。CLI／MCP 共用接续摘要、来源正文预算、任务筛选分页和读取问题提示。保留当前契约及完整状态诊断，补回等待／失败／取消原因，取消显示单独状态。详见[会话接续](docs/pm-agent-session-continuity.md)。
+- 2026-12-29 12:18 会话优先的独立模式支持 CLI、stdio MCP 和共享 Skill。更新 52 项方法，首选业务步骤可随查询返回。任务接续关联原话、已采纳决定、规则与用例，保留历次承诺和原始重大变更的评审要求。见[独立安装](INSTALL.md#独立安装)与[逐项实测](docs/pm-agent-optimization-acceptance.md)。
+- 2026-12-29 11:09 优化长文档章节定位、重复标题编号、表格编辑坐标和多视图读取。工作台、项目记忆和影响分析复用当前解析结果，无跨修订缓存。见[优化记录](goals/20261229-1045-pm-agent-optimization.md)。
 - 2026-12-28 20:57 已确定[D12 独立使用](docs/pm-studio-product-consensus.md#standalone)原则，默认从宿主会话协作，直接查看成果，Persons Studio 提供可选工作台。项目约定与中英文使用说明已同步。
+- 2026-12-28 19:53 PM 首页在同一项目的单次读取中复用知识目录、受管产物摘要与验收结果，避免历史任务反复读取同一批证据。每项任务独立核对承诺、验收覆盖与评审轮次，保留前后两次完整修订、资源枚举、权限与签收复验。写入与任务接续仍实时核对。见[首页读取说明](README.md#工作台首页)。本仓默认 release 已复用桌面验收的程序。Cargo 离线核对 157 项均命中，切换后 3 组隔离样例响应摘要一致。原程序已独立备份，摘要与回退位置见 `.tmp/agent-integration/worker-perf/release-switch.log`。
+- 2026-12-28 17:03 修复文档编辑时误清空同名规则的问题。普通锚点、残缺草稿、删除最后一条规则或目标被独立修订时保留原契约。仅自动生成或接续与原稿一致的有效规则，显式编译也拒写空数组。详见[文档编辑说明](README.md)。
+- 2026-12-28 15:50 [第 2.1 版独立运行与能力复用](docs/pm-agent-independent-reuse-acceptance.md)修复项目失效回落、画布根错位、队列副本误显示与旧租约写入。按已核对项目编号保护普通派单，支持按原操作号恢复回执。已签收原稿修订后须重新复核，保留独立入口和历史记录。
+- 2026-12-27 22:48 DeepSeek Harness 的项目级 MCP 和原生 Hook 已接入桌面组合包、Web 与 headless。兼容既有桥接并支持切回原生。修复旧项目和旧轮次异步返回时可能串入新会话的问题。见[随包手册](.agents/skills/pm-studio/references/install.md#deepseek-harness)。
+- 2026-12-27 18:01 [本机项目资产保护](docs/pm-agent-unified-memory-recovery-acceptance.md)完成 CLI 和 Persons Studio 接入。4 组跨进程验收通过，支持接管前点名保存原件、受管项目版本、失联恢复、重新关联、检索重建及单档案复核清除。工作台的启用、暂停、找回和恢复通过 Chrome 核验。AI 和人工画布编辑的自动保存均通过。
+- 2026-12-27 13:35 [项目记忆与资料检索](docs/pm-agent-project-memory-plan.md)已实现。项目可独立接续，个人参考、采纳与导出分开授权，按正式输入复验。初始化、关联来源和收编原稿分别核对。
+- 2026-12-26 20:18 完成 [G1 真实宿主补验](docs/pm-agent-remediation-acceptance.md#g1-续接独立评审)。当前 Codex 通过现有启动器接入同模型独立会话，仅写指定报告。按原委托纠正来源，复验 14 条断言，原任务已验证、待签收。新增[宿主侧适配与使用说明](adapters/codex/README.md)。
+- 2026-12-26 19:28 完成第 1 至 4 节本仓整改。共用整次委托的评审 B 和收尾判断，补齐承诺对账、四入口关联、接管来源、局部修订、失效检查、派单租约和纠正作用域。同步 README、随包手册和[逐项证据](docs/pm-agent-remediation-acceptance.md)。
 - 2026-12-26 17:10 v5.2 P0-4 独立评审隔离证据：review-report 必填 `before_revision`/`after_revision`/`isolation_evidence`，三者与所审版本一致且基线无并发变动；`isolation_evidence: launch:<id>` 须对应真实 reviewer 启动记录（无越权、同任务同 run），作者自造报告报 AUTOPILOT_REVIEW_ISOLATION_INVALID；无发现须显式写明。
 - 2026-12-26 16:40 v5.2 08 启动器加固：固定 review/continue 模板 + 经验证 task_id/run_id/round，不执行外部输入正文；三类身份关联与前后业务修订、变更路径、delivery_status；reviewer 只读越权即 scope_violation 作废，进程退出 0 不等于业务交付成功；禁 shell 元字符与未知项目命令；本机 Claude Code / Codex CLI 能力只读核实见 `.tmp/v5-2-verify/08/host-cli-capabilities.md`（真实模型会话属兼容性专项）。
-- 2026-12-26 15:40 v5.2 P0-3 交付报告与收尾状态：`run-report` 必填 task_id、六节须有实质正文、禁自称已签收；报告 `artifact:/case:/decision:/review:` 引用须真实且属本轮；`applied_at` 必须有当前通过复验的 `artifact:/case:` 依据；`task_resume.autopilot.state` 区分等待决定／等待能力／执行失败／已验证／已签收。
 - 2026-12-26 16:10 v5.2 07 纠正生命周期：复盘表单与 `studio-retro-record` 传 `target` 并按对象去重；新增 adopt/verify/revoke/supersede 状态迁移与历史事件，verify 要有当前通过复验证据；已撤销或已替代不再命中且重复提交不复活；`correction_states` 输出四态；真实 CLI 入口测试通过。
+- 2026-12-26 15:40 v5.2 P0-3 交付报告与收尾状态：`run-report` 必填 task_id、六节须有实质正文、禁自称已签收；报告 `artifact:/case:/decision:/review:` 引用须真实且属本轮；`applied_at` 必须有当前通过复验的 `artifact:/case:` 依据；`task_resume.autopilot.state` 区分等待决定／等待能力／执行失败／已验证／已签收。
 - 2026-12-26 15:00 v5.2 P0-1/P0-2 身份与承诺对账：`task_revise` 不可关闭 autopilot 或改换 run_id（AUTOPILOT_IDENTITY_IMMUTABLE），完成前核对初始契约身份；新增 `src/workflow_commitment.rs`，范围缩减与功能清单延期只认明确指向该对象的人类已答决策卡，本期功能须有正式画布登记页与当前通过的有效复验证据，同名文件不得冒充，无关任务功能不阻断。
+
+## 较早完成记录
+
 - 2026-12-26 14:40 v5.2 06 作者处置证据核验：`fixed` 的 `evidence:` 只接受可核引用（`artifact:<id>` 本轮产物 delivery::status passed；`case:<id>` 已登记用例所属产物通过），引用不存在、非本轮产物、未通过、已过期、跨轮复用都不解除；`to_decision` 须引用真实决策卡。新增 Rust 测试（含真实复验通过）。
+- 2026-12-26 14:36 复审[首次双项目整改方案](docs/pm-agent-remediation-plan.md)，补齐跨入口评审、证据归属、范围对账和分层放行。新增[执行提示词](docs/pm-agent-remediation-prompt.md)，仅完成文档。
+
 - 2026-12-26 14:20 v5.2 06 评审原件身份与版本声明：review-report 模板与校验新增必填 `reviewer`（身份声明，不构成独立性证明）与 `reviewed_revision`（所审业务版本）；缺任一即 AUTOPILOT_REVIEW_INVALID。真实隔离证据、只读约束与四态处置仍待接。
+
 - 2026-12-26 14:00 v5.2 05c 功能清单承诺映射：`commitment_gaps` 扫描数据根功能清单（doc_read features），本期功能引用的 board 页面文件不存在 → AUTOPILOT_COMMITMENT_UNVERIFIED；已标延期/后续/不做/取消/废止 的条目不当作本期承诺；task_resume.autopilot.commitment_gaps 同列。新增 rust 测试。
+
 - 2026-12-26 13:30 v5.2 07 稳定关联检索：新增 memory/correction.rs（retro_record_linked 绑 target 的 References 关系；linked_corrections 按 relation/source_refs 找纠正；attach_linked_corrections 在 task_start 的 context 中按 context_refs/命中记录补入相关纠正，不靠词面相似）；memory.rs 抽出 correction 子模块以守棘轮；新增 rust 测试。仍缺：替代撤销与四态追踪。
 - 2026-12-26 13:05 v5.2 05c 范围对账基础：TaskReviseInput 可带 basis（写入 contract_basis revise 记录）；workflow_autopilot::scope_removed_without_basis 检测初始契约承诺被 task_revise 无依据删去（AUTOPILOT_SCOPE_SHRUNK 关卡 + task_resume.autopilot.scope_removed_without_basis）；新增 rust 测试。仍缺：功能清单承诺逐项映射。
 - 2026-12-26 12:20 v5.2 07 次版（部分）：修 `retro_record` 引用库存首项与固定日期缺陷 —— source 为本次用户反馈（user_statement，captured_at=epoch_ms），稳定 id 去重（同文重复提交 exists=true 不改修订），status=proposed 候选（已保存≠已采用），DerivedFrom 关系 + source_refs；复盘 UI 文案改为候选口径。仍缺：按功能/规则的稳定关联检索、替代撤销与四态追踪。
+
 - 2026-12-26 12:05 v5.2 08 次版：launch.mjs 改记 `.pm-studio/launches/<launch_id>.json`（不再写 .pm-studio/runs 污染业务修订）；要求 `trusted:true`、占位符只许 {root}/{prompt}、author 原子互斥锁 author.lock（死锁回收→LAUNCHER_BUSY）、running→终态记录（succeeded/failed/timeout）、limits.max_minutes 限时；新增 setup Rust 测试（缺配置/未信任/成功/非零/超时/活锁/死锁恢复）。
 - 2026-12-26 11:25 v5.2 06 次版：新增 src/workflow_review.rs（评审原件 artifacts/reviews/<run_id>-r<n>.md 轮次读取、越权作废、作者处置状态机，两轮上限 → AUTOPILOT_REVIEW_ESCALATED）并接入 finish_gates；review-report 校验补 run_id/round/category/severity 与 scope_violation；REVIEW_IMMUTABLE 历史原件不可覆盖（dispatch 校验）；评审结论按 `- r1 <ID> fixed: … | evidence: …` / to_decision / rebutted 解析；新增 06 Rust 测试。
 - 2026-12-26 11:15 v5.2 05c 次版：run-report 改到执行方案规定 `<data>/artifacts/deliveries/<run_id>.md`（旧 data_root/deliveries → PATH_REJECTED）；validate_run_report_for 核 run_id/task_id；finish_gates 仅阻断本轮相关 needs_apply 卡（context_refs / impact_scope 对照，unverified 另列）；completion_issues 与 task_resume.autopilot 同口径；修复 08 首版遗留 portable_skill 白名单缺 launch.mjs。
@@ -63,10 +96,10 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 - 2026-12-26 10:40 v5.2 08 hosts.md 补最小启动器说明；08 真实宿主能力仍待实测。
 - 2026-12-26 10:30 v5.2 08 首版：新增 scripts/launch.mjs（launcher 配置显式选择、argv 数组无 shell、{root}/{prompt} 替换、限时、.pm-studio/runs/launch-*.json 记录并 setup 登记）；task_list 跳过 launch JSON 不再把其当 Task；真实宿主能力/互斥锁/越权判定仍待补。
 - 2026-12-26 10:20 v5.2 09 首版：新增 reject_tags.mjs（五类归因+旧标签映射）与 delivery_card.mjs（latest_delivery 缺失/错误/等待/过期/正常区分）并注册 server assets；A 面 latest_delivery 生产投影与完整 UI 仍待接。
-- 2026-12-26 10:10 v5.2 06 首版：新增 references/review.md、templates/review-report.md、src/doc/review_report.rs（template + 四节最小校验）并在 setup 登记；独立评审真正执行/越权回执/作者答复状态机仍待补。
 
 ## 较早完成记录
 
+- 2026-12-26 10:10 v5.2 06 首版：新增 references/review.md、templates/review-report.md、src/doc/review_report.rs（template + 四节最小校验）并在 setup 登记；独立评审真正执行/越权回执/作者答复状态机仍待补。
 - 2026-12-26 10:00 v5.2 05b/05c（首版）：新增 references/templates/run-report.md 与 src/doc/run_report.rs 六节+template 校验，setup 登记；changes_prepare 允许 data_root/deliveries/*.md 合法 run-report（invalid → AUTOPILOT_REPORT_INVALID）；workflow_autopilot::finish_gates 在 autopilot task_finish 前检查报告存在（AUTOPILOT_REPORT_MISSING）/结构（AUTOPILOT_REPORT_INVALID）/needs_apply（AUTOPILOT_ANSWERS_UNAPPLIED）。
 - 2026-12-26 09:50 v5.2 05a 任务身份与承诺依据补全：TaskContract.run_id（显式） + Task.contract_basis 初版/修订前契约快照；autopilot task_start 必须有 _trace.task_id/run_id 且一致，缺身份 AUTOPILOT_IDENTITY_REQUIRED，同 run 冲突 AUTOPILOT_RUN_CONFLICT，同 task 重开 TASK_EXISTS；新增 Rust 测试。
 - 2026-12-26 09:40 v5.2 补正（01–04）：签收使用读取前 revision 提交（并发窗口归零）并核 verification_issues；概览复用 `reviewStatsFor` 与验收页统一逐项打回/待复核；调研页与概览一样有作答/入篮失败提示与 per-card localStorage 重试（刷新失败不清记录、多卡互不覆盖）；accept 特例限无选项 L1；capture-snapshot 对已签收画布整包保护（含 canvas.json，`skipped_signed_canvas`）；04 真实来源验证记待验（无获准钉钉/网页环境）；修掉 clippy literal-bool 断言。
@@ -95,6 +128,7 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 - 2026-12-16 17:41 画布新增「新增画板」：左侧画板列表旁的按钮可新建顶层空白 HTML 原稿（名称、宽度、高度，默认 1920×1080），创建后直接进入单页编辑并用「矩形」「文字」工具手动画；新画板自动进入 `canvas.json`、总览、演示、试用、导出与 `design_snapshot`。底层为 `project.save` 新增 `addBoard` 动作：校验名称与尺寸，找 `board-N.html` 无障碍文件名，写 HTML 模板和配置，失败回滚。
 - 2026-12-16 17:34 画布在「演示」旁新增「试用」视图：直接以整窗 iframe 打开当前画板的原稿 HTML（同一预览源、同一份 HTML/CSS/脚本，不生成截图或转译），可像真实用户一样点击、输入和跳转链接，不按画板顺序翻页；底部提供「重新开始」和「退出试用」。复用画布画板/状态模型与保留的 iframe 实例，单页、演示与试用切换不丢状态。
 - 2026-12-16 17:23 按用户要求将可编辑性工具改为提示型：`verify-editability.mjs` 去掉 passed 判定和失败退出码，只输出统计与 findings 提醒；规范文字改为可选提示、非硬性要求，保留 AI 自由发挥。
+
 - 2026-12-16 17:19 新增随包 `verify-editability.mjs` 可编辑性提示工具：真实浏览器逐画板统计 visible/anchored/text/editableText/unbackedText 与 findings（仅提醒）。
 - 2026-12-16 17:10 画布可编辑性前移到生成提示：prototype-plan 方法、任务协议与 canvas 手册以非硬性提示形式补充可编辑性要点，不设生成限制。
 - 2026-12-16 17:03 脚本生成元素也可删除：原先 Delete 对无 `data-pm-source` 的元素只给“暂不支持删除”，现按稳定路径选择器写入 `data-pm-overrides` 的 `display:none` 覆盖项并持久化（可撤销），新增 `deleteOverride` 源码函数与 JSON 动作。
@@ -111,18 +145,44 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 ## 最近验证
 
+- 2026-12-29 18:00 合并结果通过 Cargo 格式、检查、Clippy 和串行 Rust 回归 275 项，独立安装 Node 回归 3 项、V1 Python 回归 35 项、架构守卫、脚本语法及差分检查。185 个无关本地文件的摘要与权限一致。RQG 以 `c4b0268` 为基线，范围限定 4 个合并实现与测试文件，证据位于 `.tmp/merge-anglerfish-20261229/`。
+- 2026-12-29 17:24 PM Agent 独立安装与修订校验通过 Cargo 格式、检查、Clippy 和串行测试（208 项），Python 回归 35 项、安装脚本语法和架构守卫通过。覆盖 CLI 安装、重装、复检和混用宿主无写入，未验证宿主会话签收。
+- 2026-12-29 14:11 清理前后 1078 份源码和项目文件的内容与权限一致，4 份保留程序摘要一致，当前 CLI 启动正常。只保留根目录 AGENTS.md，原先 11 条静态阻断已消除，RQG 复核结果见 `.tmp/cleanup-20261229/`。本轮未改业务代码，复用此前通过的行为测试。
+- 2026-12-29 13:52 [会话接续](docs/pm-agent-session-continuity.md)通过 274 项 Rust、38 项 Node、35 项 V1 回归，以及格式、编译、Clippy、架构和差分检查。长历史样例响应由 168223 B 降至 9065 B，仅衡量字节。全工作区静态审计仍有原先 11 条阻断，未通过，原始记录在 `.tmp/agent-handoff/`。
+- 2026-12-29 12:20 独立 Agent 审计按 c4b0268 基线、相同配置和 normal 模式复核，隔离源码逐项核对 1072 个文件与执行权限后通过，原工作区拒绝。严重／错误／警告分别为 0／0／0 和 11／0／0。记录见[实测报告](docs/pm-agent-optimization-acceptance.md#源码与工作区审计)。
+- 2026-12-29 12:19 独立 CLI 文档读取，两个发布版交替各测 20 次，9 组共 180 对输出逐字节一致。2200 个同名标题切片中位数 983.85 → 9.65 毫秒，24 页普通切片 6.46 → 6.51 毫秒。完整数据见[实测表](docs/pm-agent-optimization-acceptance.md#独立-cli-读取)。
+- 2026-12-29 12:18 发布版在 8 项撤单接续对照中从 4 项符合预期增至 8 项。历史 179 题首选 97 → 119，24 道换说法题 18 → 17。20 对校对样例交付文件相同，改稿后旧证据均失效。格式、编译、Clippy、273 项 Rust、64 项 Node 和浏览器、35 项 V1、架构检查通过。更新安装器后另复跑 34 项安装测试并验证旧程序探测。
+- 2026-12-29 11:09 本地读取对照，两个发布版交替各 20 次，13 组共 260 对输出逐字节相同。600 个同名标题整篇读取 P50 从 5,036.40 降至 26.75 毫秒，24 页普通整篇从 6.92 降至 4.85 毫秒。另核对 15 份原稿的 210 组结果，含 30 组预期拒绝。数据见 .tmp/evals/doc-reads/run-l896A1/。
 - 2026-12-28 20:57 [D12 独立使用](docs/pm-studio-product-consensus.md#standalone)文档的链接、锚点、差异检查及架构守卫通过。复用本轮本地工作区隔离实测，阻断 PM 进程访问 Persons Studio 后，本地安装、MCP 改稿与重启接续、Chrome 中 4 个画板和预约交互通过。单独启动工作台返回 `PERSONS_STUDIO_NOT_FOUND`。未验证真实宿主会话签收。
+- 2026-12-28 19:50 工作台侧诊断 6 项任务复核占 5,439 / 6,230 ms。Persons Studio 回报同 3 个项目安装版 5 次刷新中位数从 3,165 降至 624 ms，页面完成 637 ms，15 项汇总、四单、原稿、规则、过期签收和交接提醒一致，配套回归 236/236。PM 隔离样例两版交替各 5 次，已完成任务场景中位数从 3,472 降至 856 ms，任务读取从 456,596,724 降至 3,543,132 字节，前后修订读取量不变。14 个样例首页、卡片与详情一致。共享原型按任务分别验收，原稿、附件或证据改动使旧签收失效。清除临时构建目录的环境变量后，Rust 串行全量 263 项、V1 35 项、结构检查 179 项及格式、编译、Clippy、架构检查通过。见 `.tmp/agent-integration/worker-perf/` 下的 `cargo-full-confirm.log`、`task-paired.log` 和 `counter-summary.log`。
+- 2026-12-28 18:05 隔离 worker 对照见 `.tmp/agent-integration/worker-perf/`。200 份文档、451 条来源、40 份登记由 `b7efe1a9` 到 `8ade48dd` 的中位数从 2,944 降至 243 ms。两小项目加 25 个登记、1 份文档、1 个原型、6 项任务的合成项目，两版各预热一次后交替测 5 次，36 MiB 附件全共享时从 4,010 降至 376 ms，只有原型引用时从 473 降至 307 ms。9 组响应去生成时间一致，13 个样例核对首页、卡片和详情。大量无登记小文件未见改善。临时诊断版已验证默认关闭、标准错误字段白名单和并发隔离。
+- 2026-12-28 17:03 同名规则专项 6 项通过，计入 Rust 全量 259 项。旧版 35 项、格式、编译、全目标 Clippy 与架构守卫通过。增量构建 debug 和 release，隔离项目按同名和异名契约完成 8 组接手与改稿核验，另用两版验证有效同步和空编译保护。原稿改版使旧证据及签收失效。工作台两份结果仅复核旧快照，未在桌面加载新程序。
+- 2026-12-28 15:55 [第 2.1 版独立运行与能力复用](docs/pm-agent-independent-reuse-acceptance.md)通过格式、编译、全目标 Clippy、架构守卫、Rust 253 项（含专项 16 项）、V1 35 项及同基线质量审计与验证。11 份样例摘要及交接关联核对通过。用新旧 CLI、独立 MCP 进程验证同号仅创建一次，用隔离副本验证第 7 版签收、第 8 版重登记与断开恢复。证据见 `.tmp/agent-integration/round2/`。
+- 2026-12-27 22:48 [Harness 0.3.0-rc.5 宿主复验](docs/pm-studio-runtime-observation.md#deepseek-harness-030-rc5)通过。headless 使用真实模型，Electron 与 Web 使用本地固定响应，均执行 1 次 MCP、首次 Stop 拦截、同轮第 3 步续跑、等待后放行。安装复核、Rust 237 项（含安装与 Hook 34 项）、Python 35 项、Node 23 项、格式、编译、Clippy 和架构检查通过。
+- 2026-12-27 18:01 [项目资产保护验收](docs/pm-agent-unified-memory-recovery-acceptance.md)。本仓 Rust 237 项、V1 35 项、Node 与 Chrome 111 次、最终程序专项 16 组通过。Persons Studio 163 项通过，含两组保护界面与自动保存验收。Codex 原生 MCP 成功调用 `project_open`，Hook 定义仍待信任。两仓日志路径见验收记录与 Persons Studio 路线图。
+- 2026-12-27 13:35 [记忆 K01–K18](docs/pm-agent-project-memory-acceptance.md)通过本仓隔离验证。Rust 237 项、V1 35 项、Node 与 Chrome 107 次执行通过，补充旧预览与超限原型后专项 12 组复测通过。原目录移走后核对交接副本和同名空项目。真实用户试点与真实独立评审另验。
+- 2026-12-26 20:35 同基线重跑格式、检查、Clippy、架构、Rust 236 项、V1 35 项、浏览器与画布 87 次及宿主适配 7 组，均通过，无跳过。独立会话原文与回执匹配，缺回执拒绝，恢复后显式检查通过。最终采集实现只读复核跨页活动与报告，详见[本轮证据](docs/pm-agent-remediation-acceptance.md#g4-工程环境与结果)。
+- 2026-12-26 19:28 `22e2182` 工作树增量验证。格式、检查、Clippy、架构通过，Rust 236 项、V1 35 项、浏览器及画布 87 次通过（含重复执行 14 次），无跳过。RQG 同基线 24 项语义裁决，verify ACCEPT。撤单重复入账故障按原断言检出并修复，四入口改动和恢复对照通过。受控评审不替代[真实宿主](docs/pm-agent-remediation-acceptance.md#真实宿主与分项判定)。
 - 2026-12-26 17:10 v5.2 P0-4 验证：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 204 项通过（studio 135，新增隔离证据测试）；`node scripts/check_architecture_guard.mjs` PASS。
 - 2026-12-26 16:40 v5.2 08 加固验证：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 203 项通过（setup 33，新增身份/模板/越权/无报告断言）；`node scripts/check_architecture_guard.mjs` PASS。
+
+## 较早验证记录
+
 - 2026-12-26 15:40 v5.2 P0-3 验证：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 203 项通过（studio 134，新增 3 项）；`node scripts/check_architecture_guard.mjs` PASS。
 - 2026-12-26 15:00 v5.2 P0-1/P0-2 验证：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 199 项通过（studio 130，新增 3 项）；`node scripts/check_architecture_guard.mjs` PASS（workflow.rs 942≤943）。
+
 - 2026-12-26 14:40 v5.2 06 处置证据验证：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 197 项通过（studio 128）；`node scripts/check_architecture_guard.mjs` PASS。
+
+- 2026-12-26 14:36 [整改方案](docs/pm-agent-remediation-plan.md)与提示词通过编号、链接、锚点、表格、Shell 语法与差异检查。默认 Python 3.11 启动 RQG 失败，Codex 自带 Python 3.12 可显示帮助。未执行审计或工程回归。
+
 - 2026-12-26 14:20 v5.2 06 reviewer/reviewed_revision 验证：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 196 项通过（lib 5 / doc 21 / setup 33 / studio 127 / workbench 10）；`node scripts/check_architecture_guard.mjs` PASS。
 - 2026-12-26 14:00 v5.2 05c 功能清单承诺验证：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 196 项通过（studio 新增 v52_05c_feature_list_commitment_gap_detected）；guard PASS。
 - 2026-12-26 13:30 v5.2 07 关联检索验证：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 195 项通过（studio 新增 v52_07_linked_correction_is_retrieved_by_relation）；guard PASS。
 - 2026-12-26 13:05 v5.2 05c 范围对账验证：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 194 项通过（studio 新增 v52_05c_scope_shrink_requires_basis）；`node scripts/check_architecture_guard.mjs` PASS（workflow.rs 942≤943）。
 - 2026-12-26 12:20 v5.2 07 次版验证：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 193 项通过（studio 新增 v52_07 1 项）；相关浏览器用例（retro record into context_search）通过；guard PASS。
+
 - 2026-12-26 12:05 v5.2 08 次版验证：`cargo fmt --check`、`cargo check --locked`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 192 项通过（setup 新增 v52_08_launcher 1 项）；`node scripts/check_architecture_guard.mjs` PASS。
+
 - 2026-12-26 11:25 v5.2 05c/06 验证：`cargo fmt --check`、`cargo check --locked`、`cargo clippy --locked --all-targets -- -D warnings` 退出码 0；`cargo test --locked -- --test-threads=1` 191 项通过（studio 123，新增 2）；`node scripts/check_architecture_guard.mjs` PASS（33 browser assets、16 ratchet、6 L1）；`node --test tests/project_studio.mjs tests/project_studio_views.mjs tests/workbench.mjs` 83 项全量 82/83（既有 v4.9 流程 Tab flake，单独重试 2 次通过）；Python V1 35 项通过；SKILL+workflow 14,704 B。
 - 2026-12-25 23:05 v5.2 DSH 03 验证：`cargo fmt --check`/`cargo check --locked`/`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 187 项通过（studio +1）；`node scripts/check_architecture_guard.mjs` PASS；`node --test tests/project_studio.mjs tests/project_studio_views.mjs tests/workbench.mjs` **82/82 通过**；Python V1 35 项通过；`wc -c` 14,638 B；Core 10 7,471 B / Full 41 26,880 B 不变。
 - 2026-12-25 22:52 v5.2 DSH 02 验证：`cargo fmt --check`/`cargo check --locked`/`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 186 项通过（studio +2）；`node scripts/check_architecture_guard.mjs` PASS；`node --test tests/project_studio.mjs tests/project_studio_views.mjs tests/workbench.mjs` 82 项，全量 81/82（既有 `v4.9 流程 Tab` flake，单独重试 3 次通过）；Python V1 35 项通过；`wc -c` 14,638 B；Core 10 7,471 B / Full 41 26,880 B 不变。
@@ -130,10 +190,10 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 - 2026-12-25 22:22 对照 Git 历史核实 R1–R3，核对 01–10、T1–T7、D01–D08 和里程碑。4 份文档共 176 处本地引用、表格及变更导航检查通过，架构守卫通过。产品实测沿用原记录，本次未重跑。
 - 2026-12-25 22:10 复用调试 CLI 在隔离项目核对两条复盘，复现来源错引及换词未命中，见[实验记录](docs/pm-studio-v5-2-autopilot-revision.md#L110)。修订稿 25 处本地引用和表格、架构守卫均通过。
 - 2026-12-25 21:45 产品审查文档核对 106 个本地链接和锚点，架构守卫通过。隔离 CLI 与内存视图执行[七组案例](docs/pm-studio-v5-2-product-review.md#L178)，复现来源读取、签收版本、报告路径、启动记录、关联、认可误判及概览问题。未做真实宿主生成对照或双窗口并发验收。
-- 2026-12-25 21:05 v5.2 R3 同基线验证：`cargo fmt --check`、`cargo check --locked`、`cargo clippy --locked --all-targets -- -D warnings` 退出码 0；`cargo test --locked -- --test-threads=1` 180 项通过（lib 5 / doc 21 / setup 32 / studio 112 / workbench 10，新增 2）；`node scripts/check_architecture_guard.mjs` PASS；`node --test tests/project_studio.mjs tests/project_studio_views.mjs tests/workbench.mjs` 77 项通过（新增 1）；Python V1 35 项通过；`wc -c` 14,638 B；Core 10 7,471 B / Full 41 26,880 B 不变。
 
 ## 较早验证记录
 
+- 2026-12-25 21:05 v5.2 R3 同基线验证：`cargo fmt --check`、`cargo check --locked`、`cargo clippy --locked --all-targets -- -D warnings` 退出码 0；`cargo test --locked -- --test-threads=1` 180 项通过（lib 5 / doc 21 / setup 32 / studio 112 / workbench 10，新增 2）；`node scripts/check_architecture_guard.mjs` PASS；`node --test tests/project_studio.mjs tests/project_studio_views.mjs tests/workbench.mjs` 77 项通过（新增 1）；Python V1 35 项通过；`wc -c` 14,638 B；Core 10 7,471 B / Full 41 26,880 B 不变。
 - 2026-12-25 20:55 v5.2 R2 同基线验证：`cargo fmt --check`、`cargo check --locked`、`cargo clippy --locked --all-targets -- -D warnings` 退出码 0；`cargo test --locked -- --test-threads=1` 178 项通过；`node scripts/check_architecture_guard.mjs` PASS；`node --test tests/project_studio.mjs tests/project_studio_views.mjs tests/workbench.mjs` 76 项通过（新增 1 项）；Python V1 35 项通过；`wc -c` 14,638 B；Core 10 7,471 B / Full 41 26,880 B 不变。
 - 2026-12-25 20:40 v5.2 R1 同基线验证：`cargo fmt --check`、`cargo check --locked`、`cargo clippy --locked --all-targets -- -D warnings` 退出码 0；`cargo test --locked -- --test-threads=1` 178 项通过（lib 5 / doc 21 / setup 32 / studio 110 / workbench 10）；`node scripts/check_architecture_guard.mjs` PASS；`node --test tests/project_studio.mjs tests/project_studio_views.mjs tests/workbench.mjs` 75 项通过；`python3 -m unittest tests.test_post_generation_hook tests.test_repository_contract -q` 35 项通过；`wc -c` SKILL+workflow = 14,638 B；Core 10 = 7,471 B / Full 41 = 26,880 B 不变。
 - 2026-12-25 15:40 v5.1 全量验收（基线 2a8c857，3 个本地 Commit）：`cargo fmt --check` / `cargo check --locked` / `cargo clippy --locked --all-targets -- -D warnings` 退出码 0；`cargo test --locked -- --test-threads=1` 172 项通过（lib 5 / doc 21 / setup 32 / studio 104 / workbench 10）；`python3.11 -m unittest tests.test_post_generation_hook tests.test_repository_contract -q` 35 项通过；`node scripts/check_architecture_guard.mjs` PASS（31 browser assets、16 ratchet、6 L1 modules、0 node:*）；Core 10 = 7,471 B（0 增量）/ Full 41 = 26,880 B / 41 工具 / 0 新增命令；`SKILL.md` 3,991 + `workflow.md` 10,647 = 14,638 B（≤15,000），`reverse.md` 5,166 B；`node --test tests/project_studio.mjs tests/project_studio_views.mjs tests/workbench.mjs tests/canvas.mjs` 118 项通过；A-to-A 实测见 `.tmp/v5-1-verify/wp0/a2a/README.md`；证据 `.tmp/v5-1-verify/wp0/`。
@@ -150,6 +210,7 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 - 2026-12-16 17:55 画布源码迁移后：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings`、`cargo test --locked` 79 项、`tests/canvas.mjs` 14 项、`tests/project_studio.mjs`/`tests/workbench.mjs` 15 项通过；仓库内 `./target/debug/pm-studio canvas examples/room-booking --no-open` 由内嵌资源直接启动成功。
 - 2026-12-16 17:41 新增画板后：`tests/canvas.mjs` 14 项通过（新增 addBoard 单元用例与 new board dialog 浏览器用例：填名称/1280×720 创建、进入单页 pick、画板列表 5 块、iframe 1280×720、矩形拖画写入 `data-pm-added`）；`cargo test --locked` 79 项与 `cargo fmt --check` 通过。
 - 2026-12-16 17:34 试用视图后：`tests/canvas.mjs` 12 项通过（含 installed studio 用例的 #trial 进入、header 隐藏、Trial 工具条可见、在试用 iframe 内点击「新建预约」、重新开始清掉弹窗、退出回到总览）；`cargo test --locked` 79 项与 `cargo fmt --check` 通过。
+
 - 2026-12-16 17:23 提示型调整后：`tests/canvas.mjs` 12 项通过；editability 用例改为检查 findings（静态空、脚本生成非空）与 notes 非门禁。
 - 2026-12-16 17:19 可编辑性工具后：`tests/canvas.mjs` 12 项通过。
 - 2026-12-16 17:10 可编辑性生成约束后：方法与协议文档已同步（prototype-plan 方法、task workflow、canvas 手册）。

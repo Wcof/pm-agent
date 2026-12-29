@@ -58,7 +58,7 @@ function countPendingRequests(root) {
 
 /** 只读语义快照：状态/修订/阶段是唯一判据，mtime 不参与，避免无关读取引发误判。 */
 function snapshotFullDeliveryTasks(root) {
-  const snapshot = {};
+  const snapshot = Object.create(null);
   try {
     const directory = path.join(root, '.pm-studio/runs');
     for (const name of fs.readdirSync(directory)) {
@@ -66,20 +66,22 @@ function snapshotFullDeliveryTasks(root) {
       try {
         const file = path.join(directory, name);
         const stat = fs.lstatSync(file);
-        if (!stat.isFile() || stat.size > 4 * 1024 * 1024) continue;
+        if (!stat.isFile() || stat.size > 4 * 1024 * 1024) throw new Error('任务不可读');
         const task = JSON.parse(fs.readFileSync(file, 'utf8'));
-        if (!task || (task.contract?.change_tier ?? 'full_delivery') !== 'full_delivery') continue;
-        const id = typeof task.id === 'string' ? task.id : name.slice(0, -5);
+        if (!task || task.id !== name.slice(0, -5) || !task.contract || !task.status) throw new Error('任务损坏');
+        if ((task.contract?.change_tier ?? 'full_delivery') !== 'full_delivery') continue;
+        const id = task.id;
         snapshot[id] = { status: task.status, revision: task.revision, stage: task.stage };
-      } catch { /* 非 JSON 或损坏文件静默跳过 */ }
+      } catch { snapshot[name.slice(0, -5)] = { unreadable: true }; }
     }
-  } catch { /* 还没有运行目录 */ }
+  } catch (error) { if (error.code !== 'ENOENT') throw error; }
   return snapshot;
 }
 
 function changedFullDeliveryTaskIds(snapshot, baseline) {
   const previous = baseline && typeof baseline === 'object' && !Array.isArray(baseline) ? baseline : {};
-  return Object.keys(snapshot).filter((id) => JSON.stringify(snapshot[id]) !== JSON.stringify(previous[id]));
+  return [...new Set([...Object.keys(snapshot), ...Object.keys(previous)])]
+    .filter(id => snapshot[id]?.unreadable || JSON.stringify(snapshot[id]) !== JSON.stringify(previous[id]));
 }
 
 function readState(file) {
@@ -93,18 +95,47 @@ function readState(file) {
 
 /** 对完成记录核对实际输入及文件；等待、取消和失败保持原状态。 */
 function inspect(onlyIds = null) {
-  const tasks = call('task_list').tasks;
-  if (!values.task && tasks.length > 128) throw new Error('任务超过 128 项，请通过 --task 显式检查当前任务');
-  const result = {};
+  const targets = values.task ? [values.task] : onlyIds;
+  const tasks = [];
+  const result = Object.create(null);
+  let revision;
+  if (targets) {
+    if (targets.length > 128) throw new Error('本轮任务超过 128 项，请通过 --task 显式检查');
+    for (const id of targets) {
+      checkedTaskIds.push(id);
+      try {
+        const resumed = call('task_resume', { id, view: 'brief' }, id);
+        if (resumed.task.id !== id || !resumed.project_revision) throw new Error('任务或项目版本缺失');
+        revision ??= resumed.project_revision;
+        if (revision !== resumed.project_revision) throw new Error('检查期间项目已更新');
+        tasks.push({ ...resumed.task, resumed });
+      } catch (error) {
+        result[id] = { status: 'unreadable', issues: [`任务 ${id} 无法完成检查：${error.message}`] };
+      }
+    }
+  } else {
+    let offset = 0;
+    for (;;) {
+      const page = call('task_list', { offset, limit: 50 });
+      revision ??= page.project_revision;
+      if (!revision || revision !== page.project_revision) throw new Error('分页期间项目已变化，请重试');
+      if (page.read_issues?.total !== 0) throw new Error('任务记录损坏或读取失败，请检查 task_list');
+      if (page.total > 128) throw new Error('任务超过 128 项，请通过 --task 显式检查当前任务');
+      tasks.push(...page.tasks);
+      if (page.next_offset === null && tasks.length === page.total) break;
+      if (page.next_offset !== tasks.length || tasks.length <= offset || tasks.length > 128)
+        throw new Error('任务分页不完整，无法完成检查');
+      offset = page.next_offset;
+    }
+  }
   for (const summary of tasks) {
-    if (values.task && summary.id !== values.task) continue;
-    if (onlyIds && !onlyIds.includes(summary.id)) continue;
-    checkedTaskIds.push(summary.id);
+    if (!targets) checkedTaskIds.push(summary.id);
     const issues = [];
     if (summary.status === 'running') issues.push(`任务 ${summary.id} 尚未完成（${summary.stage}）；继续推进，或用 pm_tool_call(task_status) 保存等待原因`);
     if (summary.status === 'completed') {
       try {
-        const resumed = call('task_resume', { id: summary.id }, summary.id);
+        const resumed = summary.resumed ?? call('task_resume', { id: summary.id, view: 'brief' }, summary.id);
+        if (resumed.project_revision !== revision) throw new Error('检查期间项目已更新，请重新核对');
         issues.push(...resumed.completion_issues);
         if (resumed.invalidated_inputs.length) issues.push(`任务 ${summary.id} 的输入已失效：${resumed.invalidated_inputs.join(', ')}`);
         for (const id of resumed.task.contract.artifacts) {
@@ -118,7 +149,7 @@ function inspect(onlyIds = null) {
     }
     result[summary.id] = { revision: summary.revision, status: summary.status, issues };
   }
-  if (values.task && !Object.hasOwn(result, values.task)) throw new Error(`任务不存在：${values.task}`);
+
   return result;
 }
 
@@ -221,7 +252,7 @@ async function main() {
     if (!strictHook) {
       const fullTasks = snapshotFullDeliveryTasks(root);
       const previousFullTasks = state?.mode === SNAPSHOT_MODE && state.full_tasks && typeof state.full_tasks === 'object' ? state.full_tasks : {};
-      const changedRunning = changedFullDeliveryTaskIds(fullTasks, previousFullTasks).filter((id) => fullTasks[id].status === 'running');
+      const changedRunning = changedFullDeliveryTaskIds(fullTasks, previousFullTasks).filter((id) => fullTasks[id]?.status === 'running');
       // L0 零打扰：非首轮、模式未变、无新增变更篮、无本轮新增/变更的 running full_delivery —— 0 子进程、{} 退出。
       if (state && state.mode === SNAPSHOT_MODE && pendingCount <= previousPending && changedRunning.length === 0) {
         // 静默路径也必须把本轮真实起点写回（快照或待处理数有变化时），保证下一轮 Stop 的对比基准正确。

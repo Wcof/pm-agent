@@ -5,12 +5,16 @@ template: business-flow
 ---
 # 业务流程图
 
-## 主业务流程图
+业务旅程、业务处理与系统操作按需组合。线下节点可不绑页面。跨图引用使用显式章节锚点和 Mermaid 节点 ID。仅有章节引用时只定位到章节。
+
+## [checkout] 主业务流程图
 <!-- pm:stories=US01 -->
 <!-- pm:boards=create.html,h5-checkin.html -->
 
 ```mermaid
 flowchart LR
+  %% pm:node=A features=F01 boards=create.html
+  %% pm:node=B features=F01
   subgraph Web端
     A[创建作业看护任务] --> B{提交校验}
   end

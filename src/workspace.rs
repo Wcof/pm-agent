@@ -1,17 +1,19 @@
 //! 工作区唯一自动化文件写入者，负责路径、锁、修订与可恢复提交。
 pub mod migration;
+pub mod personal;
 
 use crate::contracts::{
     ChangeSet, CommitReceipt, FileChange, StudioError, StudioResult, digest, validate_id,
 };
+pub use crate::storage::checked_path;
+use crate::storage::{read_limit, try_lock_until, write_atomic};
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
-    io::Write,
     path::{Component, Path, PathBuf},
-    time::{Duration, Instant},
+    sync::OnceLock,
 };
 pub(crate) const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 pub(crate) const MAX_TRANSACTION_BYTES: u64 = 16 * 1024 * 1024;
@@ -27,6 +29,7 @@ pub struct ProjectConfig {
     pub name: String,
     pub mode: ProjectMode,
     pub data_root: String,
+    #[serde(default)]
     pub personal_roots: Vec<PathBuf>,
     /// 项目级双速开关：老项目缺省为 fast，不需要迁移。
     #[serde(default)]
@@ -74,6 +77,8 @@ struct Journal {
     request_digest: String,
     before: BTreeMap<String, Option<String>>,
     receipt: Option<CommitReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    legacy_config_digest: Option<String>,
 }
 
 struct Operation {
@@ -90,10 +95,21 @@ pub struct Workspace {
     operation: Option<Operation>,
 }
 
+/// 仅借给持锁的本次读取。只含首次完整修订实际读过的产物，不持有原稿内容。
+pub(crate) struct ArtifactDigests<'a> {
+    workspace: &'a Workspace,
+    files: BTreeMap<String, (usize, String)>,
+}
+
 impl Workspace {
     /// 新建项目，拒绝覆盖已有配置，接受明确的本地项目根目录。
-    pub fn initialize(root: &Path, config: ProjectConfig) -> StudioResult<ProjectSnapshot> {
+    pub fn initialize(root: &Path, mut config: ProjectConfig) -> StudioResult<ProjectSnapshot> {
         validate_config(&config)?;
+        // 旧调用的目录声明只能匹配已在项目外授予的本机权限。
+        if !config.personal_roots.is_empty() {
+            personal::check_requested(root, &config.personal_roots)?;
+            config.personal_roots.clear();
+        }
         fs::create_dir_all(root)?;
         let root = root.canonicalize()?;
         checked_path(&root, &config.data_root)?;
@@ -108,19 +124,7 @@ impl Workspace {
                 "使用 project_open 打开已有项目",
             ));
         }
-        for relative in [
-            "knowledge",
-            "decisions",
-            "sources",
-            "artifacts",
-            "manifests",
-            "handoffs",
-        ] {
-            fs::create_dir_all(checked_path(
-                &root,
-                &format!("{}/{relative}", config.data_root),
-            )?)?;
-        }
+        create_business_dirs(&root, &config.data_root)?;
         for relative in ["runs", "transactions", "prepared"] {
             fs::create_dir_all(state.join(relative))?;
         }
@@ -131,7 +135,9 @@ impl Workspace {
             _lock: lock,
             operation: None,
         };
-        workspace.snapshot()
+        let snapshot = workspace.snapshot()?;
+        workspace._lock.committed(&workspace.root);
+        Ok(snapshot)
     }
 
     /// 打开时恢复未完成提交，冲突必须先处理，避免继续写入不一致状态。
@@ -151,36 +157,12 @@ impl Workspace {
         Ok(workspace)
     }
 
-    /// 只读接口共用的共享锁：多个浏览和检索并行，不抢独占写锁。
-    /// 发现未恢复事务时退回独占 open，按恢复流程保持事务一致。
+    /// 状态检查不得在读路径重放提交。由下次受控写入独占恢复。
     pub fn open_readonly(root: &Path) -> StudioResult<Self> {
-        let root = root.canonicalize()?;
-        let lock_path = checked_path(&root, ".pm-studio/workspace.lock")?;
-        let file = match File::open(&lock_path) {
-            Ok(file) => file,
-            Err(_) => return Self::open(&root),
-        };
-        try_lock_until(|| file.try_lock_shared())?;
-        let config = Self::configuration(&root)?;
-        let workspace = Self {
-            root: root.clone(),
-            config,
-            _lock: WorkspaceLock(file),
-            operation: None,
-        };
-        for file in workspace.files(".pm-studio/transactions")? {
-            if file.ends_with(".json") {
-                let journal: Journal = serde_json::from_slice(&workspace.read_bytes(&file)?)?;
-                if journal.receipt.is_none() {
-                    drop(workspace);
-                    return Self::open(&root);
-                }
-            }
-        }
-        Ok(workspace)
+        Self::inspect(root)
     }
 
-    fn configuration(root: &Path) -> StudioResult<ProjectConfig> {
+    pub(crate) fn configuration(root: &Path) -> StudioResult<ProjectConfig> {
         let config: ProjectConfig = serde_json::from_slice(&read_bounded(&checked_path(
             root,
             ".pm-studio/project.json",
@@ -200,14 +182,12 @@ impl Workspace {
     /// 浏览项目时只借用已有锁，不创建状态文件，也不执行待恢复的写入。
     pub(crate) fn inspect(root: &Path) -> StudioResult<Self> {
         let root = root.canonicalize()?;
-        let file = File::open(checked_path(&root, ".pm-studio/workspace.lock")?)?;
-        try_lock_until(|| file.try_lock_shared())?;
-        // 界面不展示个人库正文，但修订计算须与写入使用同一份配置。
+        let file = read_lock(&root)?;
         let config = Self::configuration(&root)?;
         let workspace = Self {
             root,
             config,
-            _lock: WorkspaceLock(file),
+            _lock: WorkspaceLock(file, OnceLock::new()),
             operation: None,
         };
         for file in workspace.files(".pm-studio/transactions")? {
@@ -228,7 +208,10 @@ impl Workspace {
     /// 获取包括外部编辑在内的内容修订，调用方可据此准备变更。
     pub fn snapshot(&self) -> StudioResult<ProjectSnapshot> {
         Ok(ProjectSnapshot {
-            config: self.config.clone(),
+            config: ProjectConfig {
+                personal_roots: Vec::new(),
+                ..self.config.clone()
+            },
             root: self.root.clone(),
             revision: self.revision()?,
         })
@@ -277,39 +260,6 @@ impl Workspace {
 
     pub fn root(&self) -> &Path {
         &self.root
-    }
-
-    /// 注册个人库只读，根路径和每个文件均经过普通文件边界检查。
-    pub fn personal_files(&self) -> StudioResult<Vec<(String, String)>> {
-        let mut output = Vec::new();
-        let mut total_bytes = 0;
-        for (index, root) in self.config.personal_roots.iter().enumerate() {
-            let root = root.canonicalize()?;
-            let mut paths = Vec::new();
-            collect_files(&root, &root, &mut paths, None)?;
-            paths.sort();
-            for path in paths.into_iter().filter(|path| path.ends_with(".md")) {
-                total_bytes += fs::metadata(checked_path(&root, &path)?)?.len();
-                check_collection_size(total_bytes)?;
-                let content = String::from_utf8(read_bounded(&checked_path(&root, &path)?)?)
-                    .map_err(|error| {
-                        StudioError::new(
-                            "INVALID_ENCODING",
-                            error.to_string(),
-                            "将个人笔记转为 UTF-8",
-                        )
-                    })?;
-                output.push((format!("personal:{index}/{path}"), content));
-                if output.len() > MAX_WORKSPACE_FILES {
-                    return Err(StudioError::new(
-                        "SIZE_LIMIT",
-                        "个人库文件超过 20000",
-                        "缩小注册知识库范围",
-                    ));
-                }
-            }
-        }
-        Ok(output)
     }
 
     /// 公共写接口先检查原始请求身份，重试返回同一提交回执。
@@ -510,12 +460,14 @@ impl Workspace {
                 },
             );
         }
-        let journal = Journal {
+        let mut journal = Journal {
             request,
             request_digest,
             before,
             receipt: None,
+            legacy_config_digest: None,
         };
+        journal.protect_config()?;
         write_atomic(&path, &serde_json::to_vec_pretty(&journal)?)?;
         self.complete_journal(path, journal)
     }
@@ -602,7 +554,8 @@ impl Workspace {
                 validate_config(&config)?;
                 if config.id != self.config.id
                     || config.data_root != self.config.data_root
-                    || config.personal_roots != self.config.personal_roots
+                    || (!config.personal_roots.is_empty()
+                        && config.personal_roots != self.config.personal_roots)
                 {
                     return Err(StudioError::new(
                         "SCOPE_CONFLICT",
@@ -639,11 +592,8 @@ impl Workspace {
                 ));
             }
         }
-        let mut files = self.files(&self.config.data_root)?;
-        files.extend(self.files(".pm-studio/runs")?);
-        files.push(".pm-studio/project.json".into());
         let mut sizes = BTreeMap::new();
-        for path in files {
+        for path in self.managed_files()? {
             sizes.insert(
                 path.clone(),
                 fs::metadata(checked_path(&self.root, &path)?)?.len(),
@@ -667,22 +617,66 @@ impl Workspace {
         Ok(())
     }
 
-    fn revision(&self) -> StudioResult<String> {
+    pub(crate) fn managed_files(&self) -> StudioResult<Vec<String>> {
         let mut files = self.files(&self.config.data_root)?;
         files.extend(self.files(".pm-studio/runs")?);
         files.push(".pm-studio/project.json".into());
         files.sort();
+        Ok(files)
+    }
+
+    fn revision(&self) -> StudioResult<String> {
+        Ok(self.read_revision(false)?.0)
+    }
+
+    /// 需要逐份核对登记时同时留下内容摘要。调用方返回前仍须独立重读完整修订。
+    pub(crate) fn read_revision(
+        &self,
+        include_artifacts: bool,
+    ) -> StudioResult<(String, Option<ArtifactDigests<'_>>)> {
+        let mut artifacts = include_artifacts.then(|| ArtifactDigests {
+            workspace: self,
+            files: BTreeMap::new(),
+        });
+        let prefix = self.data_path("artifacts/");
         let mut entries = Vec::new();
         let mut total_bytes = 0;
-        for path in files {
+        for path in self.managed_files()? {
             total_bytes += fs::metadata(checked_path(&self.root, &path)?)?.len();
             check_collection_size(total_bytes)?;
-            entries.push((path.clone(), digest(&self.read_bytes(&path)?)));
+            let content = self.read_bytes(&path)?;
+            let hash = digest(&content);
+            if let Some(index) = &mut artifacts
+                && path.starts_with(&prefix)
+            {
+                index
+                    .files
+                    .insert(path.clone(), (content.len(), hash.clone()));
+            }
+            entries.push((path, hash));
         }
-        for (path, content) in self.personal_files()? {
-            entries.push((path, digest(content.as_bytes())));
+        Ok((revision_for(&entries)?, artifacts))
+    }
+
+    pub(crate) fn file_digest(
+        &self,
+        path: &str,
+        artifacts: Option<&ArtifactDigests<'_>>,
+    ) -> StudioResult<(usize, String)> {
+        if let Some(index) = artifacts
+            && std::ptr::eq(self, index.workspace)
+            && let Some(entry) = index.files.get(path)
+        {
+            // 命中仍检查路径、可读权限和文件类型。长度仅用于拒绝复用，
+            // 内容一致性由读前、读后两次完整字节修订保证。
+            let file = File::open(checked_path(&self.root, path)?)?;
+            let metadata = file.metadata()?;
+            if metadata.is_file() && metadata.len() == entry.0 as u64 {
+                return Ok(entry.clone());
+            }
         }
-        Ok(digest(&serde_json::to_vec(&entries)?))
+        let content = self.read_bytes(path)?;
+        Ok((content.len(), digest(&content)))
     }
 
     fn recover(&self) -> StudioResult<()> {
@@ -699,6 +693,7 @@ impl Workspace {
     }
 
     fn complete_journal(&self, path: PathBuf, mut journal: Journal) -> StudioResult<CommitReceipt> {
+        journal.restore_config(&self.config)?;
         self.validate_change_structure(&journal.request, true)?;
         let expected_path = checked_path(
             &self.root,
@@ -785,89 +780,76 @@ impl Workspace {
             .paths
             .iter()
             .any(|path| path.starts_with(".pm-studio/docs/"))
+            || journal.legacy_config_digest.is_some()
         {
+            journal.legacy_config_digest = None;
             journal.request.changes.clear();
         }
         write_atomic(&path, &serde_json::to_vec_pretty(&journal)?)?;
+        self._lock.committed(&self.root);
         Ok(receipt)
     }
 }
 
-/// 拒绝绝对路径、父目录、符号链接与特殊文件，保护授权根目录。
-pub fn checked_path(root: &Path, relative: &str) -> StudioResult<PathBuf> {
-    let path = Path::new(relative);
-    if path.as_os_str().is_empty()
-        || path
-            .components()
-            .any(|part| !matches!(part, Component::Normal(_)))
-    {
-        return Err(StudioError::new(
-            "PATH_REJECTED",
-            relative,
-            "使用当前工作区内的普通相对路径",
-        ));
-    }
-    let mut target = root.to_path_buf();
-    for part in path.components() {
-        target.push(part);
-        match fs::symlink_metadata(&target) {
-            Ok(metadata)
-                if metadata.file_type().is_symlink()
-                    || !(metadata.is_dir() || metadata.is_file()) =>
-            {
-                return Err(StudioError::new(
-                    "PATH_REJECTED",
-                    target.display().to_string(),
-                    "使用工作区内的常规文件或目录",
-                ));
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Ok(target)
+/// 版本保护与工作区修订使用相同的有序路径、字节摘要和算法版本。
+pub(crate) fn revision_for(entries: &[(String, String)]) -> StudioResult<String> {
+    Ok(digest(&serde_json::to_vec(&("project-v2", entries))?))
 }
 
-/// 显式解锁，避免 fork 继承的句柄将锁延长到无关子进程 exec 或退出。
-struct WorkspaceLock(File);
+/// 由应用入口接入提交后的动作。一个写请求可能先恢复事务，再提交新内容。
+static ON_COMMIT: OnceLock<fn(&Path)> = OnceLock::new();
+
+pub fn observe_commits(callback: fn(&Path)) {
+    let _ = ON_COMMIT.set(callback);
+}
+
+struct WorkspaceLock(File, OnceLock<PathBuf>);
+
+impl WorkspaceLock {
+    fn committed(&self, root: &Path) {
+        if ON_COMMIT.get().is_some() {
+            self.1.get_or_init(|| root.to_owned());
+        }
+    }
+}
 
 impl Drop for WorkspaceLock {
     fn drop(&mut self) {
         if let Err(error) = self.0.unlock() {
             eprintln!("PM Studio 工作区解锁失败：{error}");
+        } else if let (Some(root), Some(callback)) = (self.1.get(), ON_COMMIT.get()) {
+            callback(root);
         }
     }
 }
 
-const LOCK_RETRY_STEP: Duration = Duration::from_millis(25);
-const LOCK_RETRY_LIMIT: Duration = Duration::from_millis(2000);
-
-/// 短暂争抢最多等 2000 毫秒（25 毫秒一步），仍占用则准确返回 WORKSPACE_BUSY。
-fn try_lock_until(
-    mut attempt: impl FnMut() -> std::result::Result<(), std::fs::TryLockError>,
-) -> StudioResult<()> {
-    let deadline = Instant::now() + LOCK_RETRY_LIMIT;
-    loop {
-        match attempt() {
-            Ok(()) => return Ok(()),
-            Err(error) => {
-                let would_block = matches!(error, std::fs::TryLockError::WouldBlock);
-                if !would_block || Instant::now() >= deadline {
-                    return Err(StudioError::new(
-                        "WORKSPACE_BUSY",
-                        error.to_string(),
-                        "等待当前写入结束后重试",
-                    ));
-                }
-                std::thread::sleep(LOCK_RETRY_STEP);
-            }
+// 共享副本没有本机锁。首次受管写入创建锁前，读写双方借用目录锁完成交接。
+fn read_lock(root: &Path) -> StudioResult<File> {
+    let path = checked_path(root, ".pm-studio/workspace.lock")?;
+    let _bootstrap = if !path.try_exists()? {
+        let dir = File::open(checked_path(root, ".pm-studio")?)?;
+        try_lock_until(|| dir.try_lock_shared())?;
+        if !path.try_exists()? {
+            return Ok(dir);
         }
-    }
+        Some(dir)
+    } else {
+        None
+    };
+    let file = File::open(path)?;
+    try_lock_until(|| file.try_lock_shared())?;
+    Ok(file)
 }
 
 fn acquire_lock(root: &Path) -> StudioResult<WorkspaceLock> {
     let path = checked_path(root, ".pm-studio/workspace.lock")?;
+    let _bootstrap = if !path.try_exists()? {
+        let dir = File::open(checked_path(root, ".pm-studio")?)?;
+        try_lock_until(|| dir.try_lock())?;
+        Some(dir)
+    } else {
+        None
+    };
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
@@ -875,28 +857,14 @@ fn acquire_lock(root: &Path) -> StudioResult<WorkspaceLock> {
         .truncate(false)
         .open(path)?;
     try_lock_until(|| lock.try_lock())?;
-    Ok(WorkspaceLock(lock))
+    Ok(WorkspaceLock(lock, OnceLock::new()))
 }
 
 fn read_bounded(path: &Path) -> StudioResult<Vec<u8>> {
     read_limit(path, MAX_FILE_BYTES)
 }
 
-fn read_limit(path: &Path, limit: u64) -> StudioResult<Vec<u8>> {
-    use std::io::Read;
-    let mut bytes = Vec::new();
-    File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > limit {
-        return Err(StudioError::new(
-            "SIZE_LIMIT",
-            path.display().to_string(),
-            "拆分超限文件或变更集",
-        ));
-    }
-    Ok(bytes)
-}
-
-fn is_artifact_cache(directory: &Path) -> bool {
+pub(crate) fn is_artifact_cache(directory: &Path) -> bool {
     matches!(
         directory.file_name().and_then(|name| name.to_str()),
         Some(".cache" | "node_modules")
@@ -958,7 +926,7 @@ fn collect_files(
     Ok(())
 }
 
-fn check_collection_size(bytes: u64) -> StudioResult<()> {
+pub(crate) fn check_collection_size(bytes: u64) -> StudioResult<()> {
     if bytes > MAX_COLLECTION_BYTES {
         return Err(StudioError::new(
             "SIZE_LIMIT",
@@ -969,39 +937,7 @@ fn check_collection_size(bytes: u64) -> StudioResult<()> {
     Ok(())
 }
 
-fn write_atomic(path: &Path, content: &[u8]) -> StudioResult<()> {
-    let parent = path.parent().ok_or_else(|| {
-        StudioError::new(
-            "PATH_REJECTED",
-            path.display().to_string(),
-            "提供有效父目录",
-        )
-    })?;
-    fs::create_dir_all(parent)?;
-    let name = path
-        .file_name()
-        .ok_or_else(|| StudioError::new("PATH_REJECTED", "文件名为空", "使用普通文件名"))?
-        .to_string_lossy();
-    let temporary = checked_path(parent, &format!(".pm-studio-write-{name}"))?;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&temporary)?;
-    let result = (|| -> std::io::Result<()> {
-        file.write_all(content)?;
-        file.sync_all()?;
-        fs::rename(&temporary, path)?;
-        File::open(parent)?.sync_all()?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result.map_err(Into::into)
-}
-
-fn validate_config(config: &ProjectConfig) -> StudioResult<()> {
+pub(crate) fn validate_config(config: &ProjectConfig) -> StudioResult<()> {
     validate_id(&config.id)?;
     if config.schema_version != 1 || config.name.trim().is_empty() || config.name.len() > 500 {
         return Err(StudioError::new(
@@ -1026,30 +962,20 @@ fn validate_config(config: &ProjectConfig) -> StudioResult<()> {
             "数据目录使用项目内普通非隐藏相对路径",
         ));
     }
-    if config.personal_roots.len() > 16
-        || config.personal_roots.iter().any(|root| !root.is_absolute())
-    {
-        return Err(StudioError::new(
-            "INVALID_INPUT",
-            "个人库路径无效",
-            "使用最多 16 个明确授权的绝对路径",
-        ));
-    }
-    let mut roots: Vec<PathBuf> = Vec::new();
-    for root in &config.personal_roots {
-        let canonical = root.canonicalize()?;
-        if !canonical.is_dir()
-            || roots
-                .iter()
-                .any(|existing| canonical.starts_with(existing) || existing.starts_with(&canonical))
-        {
-            return Err(StudioError::new(
-                "SCOPE_CONFLICT",
-                root.display().to_string(),
-                "个人库必须是存在且相互不重叠的目录",
-            ));
-        }
-        roots.push(canonical);
+    // 旧个人路径仅供迁移盘点，不做文件系统探测。
+    Ok(())
+}
+
+pub(crate) fn create_business_dirs(root: &Path, data_root: &str) -> StudioResult<()> {
+    for relative in [
+        "knowledge",
+        "decisions",
+        "sources",
+        "artifacts",
+        "manifests",
+        "handoffs",
+    ] {
+        fs::create_dir_all(checked_path(root, &format!("{}/{relative}", data_root))?)?;
     }
     Ok(())
 }

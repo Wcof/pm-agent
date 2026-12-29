@@ -3,6 +3,23 @@ use serde_json::{Value, json};
 /// 高频/复杂工具的最小合法 JSON 参数样例；由集成测试逐条经 Request 反序列化锁死。
 pub fn tool_examples(name: &str) -> Vec<Value> {
     match name {
+        "human_review" => vec![
+            json!({"kind":"decision","id":"refund-policy"}),
+            json!({"kind":"artifact","id":"prd","scope":"artifact"}),
+        ],
+        "method_search" => {
+            vec![json!({"query":"写撤单的产品需求文档","limit":3,"include_steps":true})]
+        }
+        "context_search" => vec![
+            json!({"query":"优化退款流程","limit":8,"budget":4000}),
+            json!({"query":"积分退回","limit":5,"budget":2000,"include_history":true}),
+        ],
+        "context_read" => vec![json!({"id":"refund-source","check_original":true})],
+        "task_resume" => vec![
+            json!({"id":"task-1"}),
+            json!({"id":"task-1","view":"brief","context_budget":2000}),
+        ],
+        "task_list" => vec![json!({}), json!({"status":"running","limit":20,"offset":0})],
         "doc_read" => vec![
             json!({"path": "pm/artifacts/feature-list.md", "mode": "features", "platform": "H5"}),
             json!({"path": "pm/artifacts/prd.md", "mode": "slice", "story_id": "US01"}),

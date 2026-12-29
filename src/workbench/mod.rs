@@ -1,7 +1,6 @@
 use crate::contracts::{StudioError, StudioResult, digest};
 use serde_json::{Value, json};
 use std::{
-    env,
     fs::{self},
     io::Write,
     path::{Path, PathBuf},
@@ -73,25 +72,7 @@ pub(super) fn invalid(message: impl Into<String>, action: &str) -> StudioError {
     StudioError::new("INVALID_INPUT", message, action)
 }
 
-/// 个人工作台根目录。沿用现有 PM_STUDIO_HOME，便于安装、测试和多个 profile 隔离。
-pub fn personal_home() -> StudioResult<PathBuf> {
-    if let Some(value) = env::var_os("PM_STUDIO_HOME")
-        && !value.is_empty()
-    {
-        return Ok(PathBuf::from(value));
-    }
-    let home = env::var_os("HOME")
-        .or_else(|| env::var_os("USERPROFILE"))
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            StudioError::new(
-                "HOME_UNAVAILABLE",
-                "找不到当前用户目录",
-                "设置 HOME 或 PM_STUDIO_HOME 后重试",
-            )
-        })?;
-    Ok(PathBuf::from(home).join(".pm-studio"))
-}
+pub use crate::personal_home;
 
 pub(super) fn workbench_dir() -> StudioResult<PathBuf> {
     Ok(personal_home()?.join("workbench"))

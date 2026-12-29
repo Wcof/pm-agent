@@ -1801,3 +1801,44 @@ test('WP3 design_requests concurrent claim has exactly one winner and lease reas
 });
 
 await import('./canvas-interactions.mjs');
+
+test('A4 expired canvas ownership never revives and old writes stop before M7', async (t) => {
+  const dir = setup(t);
+  const project = openProject(dir, 'rooms');
+  const file = 'index.html';
+  const target = path.join(dir, 'rooms', file);
+  const original = fs.readFileSync(target, 'utf8');
+  const id = project.createRequest({ file, board_id: project.snapshot().boards[0].id,
+    targets: [{ selector: '.app-name' }], prompt: '缩短预约标题' }).id;
+  const request = (action, run_id) => project.requests({ action, run_id, id, actor: 'worker', group_id: 'lease-a4' });
+  const edit = (run_id, text) => {
+    const current = project.snapshot();
+    return { action: 'edit', owner: 'ai', run_id, text, file, selector: '.app-name',
+      revision: current.revision, fingerprint: current.fingerprint, hash: current.hashes[file] };
+  };
+  request('claim', 'first');
+  const queue = path.join(dir, project.location, 'requests.json');
+  const state = JSON.parse(fs.readFileSync(queue, 'utf8'));
+  state.requests[0].lease_expires_at = 1;
+  fs.writeFileSync(queue, JSON.stringify(state));
+  assert.equal(request('renewByRun', 'first').renewed, 0);
+  for (const action of ['renew', 'complete', 'reject']) {
+    assert.throws(() => request(action, 'first'), { code: 'REQUEST_NOT_OWNED' });
+  }
+  assert.throws(() => project.save(edit('first', '已过期')), { code: 'REQUEST_NOT_OWNED' });
+  request('claim', 'second');
+  await assert.rejects(project.saveAsync(edit('first', '已接管')), { code: 'REQUEST_NOT_OWNED' });
+  assert.throws(() => project.save(edit(undefined, '无身份')), { code: 'REQUEST_NOT_OWNED' });
+  const batch = { ...edit('second', ''), action: 'batch', ops: [{ action: 'edit', selector: '.app-name', text: '继承文件' }] };
+  assert.throws(() => project.save({ ...batch, run_id: undefined }), { code: 'REQUEST_NOT_OWNED' });
+  assert.throws(() => project.save({ ...batch, ops: [...batch.ops, { action: 'editRule', file: 'style.css' }] }), { code: 'REQUEST_NOT_OWNED' });
+  assert.equal(fs.readFileSync(target, 'utf8'), original);
+  project.save(edit('second', '接管写回'));
+  const updated = fs.readFileSync(target, 'utf8');
+  assert.match(updated, /接管写回/);
+  request('cancel', 'second');
+  assert.throws(() => project.save(edit('second', '已取消')), { code: 'REQUEST_CANCELLED' });
+  assert.throws(() => project.save(edit('first', '已转交')), { code: 'REQUEST_NOT_OWNED' });
+  assert.equal(fs.readFileSync(target, 'utf8'), updated);
+  assert.equal(request('renewByRun', 'second').renewed, 0);
+});
