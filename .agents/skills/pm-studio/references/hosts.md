@@ -17,6 +17,7 @@ npx skills add Wcof/pm-agent --skill pm-studio
 | 宿主 | 安装目标与发现位置 | 调用方式 |
 | --- | --- | --- |
 | 通用 Agent、Bot 或自有宿主 | 读取共享 Skill，项目初始化按 [独立安装](install.md) 选择 `--hosts standalone` | CLI 传 JSON 或直接启动 stdio MCP，无需注册宿主 |
+| 仅提供基础创建 + SOUL/系统提示词的 Bot（如 Alma） | 安装全局 Skill，并在 Bot 的 `SOUL.md`/系统提示词绑定目标目录与 [通用 Bot 配置](install.md#bot-setup) | 目标目录 `--hosts standalone` 初始化后走 CLI，长任务收尾跑显式 `hook.mjs` |
 | Codex | `--agent codex`，项目 `.agents/skills/pm-studio/` | CLI，或配置 stdio MCP |
 | Claude Code | `--agent claude-code`，项目 `.claude/skills/pm-studio/` | CLI，或配置 stdio MCP |
 | CodeBuddy CLI | `--agent codebuddy`，项目 `.codebuddy/skills/pm-studio/` | CLI 或项目 stdio MCP |

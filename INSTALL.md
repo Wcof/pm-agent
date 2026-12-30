@@ -1,8 +1,86 @@
 # 安装 PM Studio
 
+## 先选接入方式
+
+| 使用场景 | 推荐做法 | 适用对象 |
+| --- | --- | --- |
+| **通用 Bot / 桌面智能体（如 Alma）** | 全局装 Skill + Bot `SOUL.md` 绑定目录 + `--hosts standalone` | 仅提供基础建 Bot（名称/头像/职责）与系统提示词的客户端 |
+| **编程 Agent 宿主** | `npx skills add` + `setup.mjs --hosts <宿主>` | Claude Code、Codex、CodeBuddy、WorkBuddy、ZCode、DeepSeek Harness、AtomCode |
+| **纯本地命令行 / 自建脚本** | `setup.mjs --hosts standalone` 或 `--hosts cli` | 不改写任何宿主配置，只用本地 CLI 或按需启动 stdio MCP |
+| **本机源码开发者（未推送 GitHub）** | 从本仓运行 `setup.mjs` 并显式传 `--binary` 或 `--source` | 正在本地开发/验证未发布改动的贡献者 |
+
+> **环境要求**：运行 Skills CLI 与 `setup.mjs` 需要 Node.js 22.20+；首次从源码构建 `pm-studio` 需要 Git 和 Rust 1.89+（已有编译好的程序可直接用 `--binary` 复用）。
+
+<a id="bot-setup"></a>
+
+## 在通用 Bot 中配置（如 Alma）
+
+市面上许多个人 Agent / Bot 客户端（如 **Alma**）在「新建机器人」界面只提供模板、头像、名称和职责等基础字段，没有专门的“产品工作区”或原生 Hook 表单。要保证这个 Bot **稳定按 PM Studio 协议工作，且把产物建在你指定的本地文件夹里**，按下面 3 步配置：
+
+### 1. 安装全局 `pm-studio` Skill
+
+让 Bot 客户端能自动发现 `pm-studio`（包含同级 `references/` 与 `scripts/setup.mjs`）：
+
+```sh
+# 正常用户（从 GitHub 安装到客户端扫描的全局 Skill 目录，如 ~/.claude/skills/）
+npx skills add Wcof/pm-agent --skill pm-studio --agent claude-code -g
+```
+
+> 若使用本地未推送源码开发，把 `Wcof/pm-agent` 换成你的本地仓库绝对路径，或跳过全局复制、直接在 `SOUL.md` 里指向本地仓库的 `scripts/setup.mjs` 与 `--binary`。
+
+### 2. 在 Bot 的 `SOUL.md` / 系统提示词中绑定协议与目标目录
+
+创建基础 Bot 后，打开它的 **`SOUL.md`**（例如 Alma 可在界面编辑，或运行 `alma bot soul <slug> set ...`），写入以下核心规则：
+
+```markdown
+# PM Agent
+
+## 身份与职责
+我是基于 PM Studio 协议工作的产品经理智能体，负责在用户指定的产品文件夹中完成需求讨论、调研、功能清单、业务流程、PRD、可交互原型与交付核验。
+
+## 执行协议
+1. **先判是否需要落盘**：
+   - 纯需求讨论、方案对比、边界挑刺：直接按 PM Studio 方法回复，不创建文件夹、不初始化项目。
+   - 需要落盘（PRD / 调研 / 清单 / 流程 / 原型 / 接续迭代）：先确认目标产品目录 `<TARGET_DIR>`（绝对路径），绝不写入客户端默认目录。
+2. **检查并初始化目标目录**：
+   - 若 `<TARGET_DIR>/.agents/skills/pm-studio/SKILL.md` 与 `<TARGET_DIR>/.pm-studio/runtime/bin/pm-studio` 已存在，先读取该目录下的 `SKILL.md` 与 `references/workflow.md`。
+   - 若尚未初始化，获用户确认后执行独立安装（不修改全局宿主配置）：
+     `node "$HOME/.claude/skills/pm-studio/scripts/setup.mjs" --root "<TARGET_DIR>" --hosts standalone`
+     （若为本机未推送的开发源码，改为指向本地仓库并附 `--binary /path/to/target/release/pm-studio`。）
+3. **受管调用与收尾检查**：
+   - 所有项目读写统一走 `"<TARGET_DIR>/.pm-studio/runtime/bin/pm-studio" --root "<TARGET_DIR>" call <tool> --input '<json>'`。
+   - 优先使用 `project_open`、`method_search(include_steps:true)`、`doc_read` / `doc_edit`、`design_read` / `design_edit`、`change_impact`、`task_resume`。
+   - 正式长程任务完成前，必须执行显式收尾检查：
+     `node "<TARGET_DIR>/.pm-studio/runtime/hook.mjs" --root "<TARGET_DIR>" --binary "<TARGET_DIR>/.pm-studio/runtime/bin/pm-studio" --host cli --task <task-id>`
+
+## 不可逾越的红线
+- 不伪造 `human_signoff` 或代用户作答决策卡；无受信人工交互通道时保留待确认状态。
+- 不把机器规则 ID、内部文件路径或未实测内容混入面向用户的正文或原型。
+- 严格区分「已知事实 / 推断 / 未知」以及「离线内置规范 / 联网真实观察」。
+```
+
+### 3. 配合客户端的项目目录使用（可选）
+
+如果客户端支持把会话绑定到文件夹（如 Alma 的 `alma project create <产品名> --path <指定文件夹>`），为每个真实产品建一个项目并把对话放进去，可避免跨产品串目录。开始时只需说：
+
+> “在 `/Users/you/Projects/my-product` 目录下初始化 PM Studio，先帮我梳理本次需求的核心规则与异常边界。”
+
 ## 独立安装
 
-本地开发版从这个仓库运行。指定已有程序能让安装器和项目使用同一构建。把示例路径换成目标产品目录，在目标项目中按实际授权初始化。
+### 正常用户（从 GitHub 安装）
+
+在目标产品目录执行：
+
+```sh
+npx skills add Wcof/pm-agent --skill pm-studio
+node .agents/skills/pm-studio/scripts/setup.mjs --root "$PWD" --hosts standalone
+node .agents/skills/pm-studio/scripts/setup.mjs --root . --hosts standalone --check
+.pm-studio/runtime/bin/pm-studio --root . call project_open --input '{}'
+```
+
+### 本地开发版（未推送到 GitHub 时）
+
+从本地仓库运行安装器，并用 `--binary` 指定刚构建好的程序（或用 `--source` 指定本地源码目录），避免安装器回退拉取 GitHub 旧版：
 
 ```sh
 cargo build --release --locked

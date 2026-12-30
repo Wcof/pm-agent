@@ -19,6 +19,16 @@ node scripts/setup.mjs --root /absolute/product --hosts standalone --check
 
 让 Agent 读取项目的 `.agents/skills/pm-studio/SKILL.md`。Bot 进程用参数数组启动程序，通过标准输入传 JSON，核对退出码和项目编号。持续会话可用同一程序的 `--root /absolute/product serve` 启动 stdio MCP。接续时按项目和任务编号读取现状。未接原生 Hook 时按下文执行显式检查。
 
+<a id="bot-setup"></a>
+
+### 仅提供基础创建的通用 Bot（如 Alma）
+
+如果客户端新建机器人时只填名称、头像和职责，应在创建后编辑该 Bot 的 `SOUL.md` 或系统提示词，固定三条约束：
+
+1. **目录绑定**：纯需求研讨不创建文件；涉及落盘时必须先确认目标产品目录 `<TARGET_DIR>`（绝对路径），严禁把项目文件写入客户端默认目录。
+2. **按目标目录独立初始化**：若 `<TARGET_DIR>/.pm-studio/runtime/bin/pm-studio` 不存在，获用户确认后执行 `node "<skill_dir>/scripts/setup.mjs" --root "<TARGET_DIR>" --hosts standalone`（本地未推送开发版须显式附 `--binary` 或 `--source` 指向本地仓库，避免拉取 GitHub 旧版）。
+3. **受管调用与显式收尾**：所有受管读写经 `"<TARGET_DIR>/.pm-studio/runtime/bin/pm-studio" --root "<TARGET_DIR>" call <tool> --input '<json>'` 执行；无原生 Stop Hook 时，正式长程任务完成前执行 `hook.mjs --host cli --task <task-id>` 核验。
+
 ## 配置指定宿主
 
 `npx skills add` 只分发 Skill 文件。需要接入指定宿主时显式选用对应适配，以下示例使用 Codex。
