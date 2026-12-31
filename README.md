@@ -249,6 +249,8 @@ cargo build --locked --release
 
 ## 验证与开发
 
+GitHub `main` 自动同步到 Gitee 的配置、凭据边界与停用方式见 [Gitee 同步说明](docs/gitee-sync.md)，实际启用状态见 [ROADMAP.md](ROADMAP.md)。
+
 构建与验证复用仓库同一份 `target/` 与增量缓存；更新已安装项目时直接替换 `.pm-studio/runtime/bin/pm-studio`。
 
 ```sh

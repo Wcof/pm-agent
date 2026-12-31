@@ -65,6 +65,7 @@ docs/pm测试集.json
 !.github/workflows/
 .github/workflows/*
 !.github/workflows/ci.yml
+!.github/workflows/sync-gitee.yml
 .codex-plugin/
 .claude-plugin/
 CHANGELOG.md

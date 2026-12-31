@@ -36,6 +36,7 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 ## 进行中与阻塞
 
+- 2026-12-31 10:22 [Gitee 自动同步](docs/gitee-sync.md)进行中：独立公钥已授权 Gitee，私钥已存 GitHub 仓库 Secret `GITEE_SYNC_SSH_KEY`，专用密钥 SSH 认证通过。工作流通过 YAML、Bash、权限、缺失 Secret、普通推送、提交号核对及分叉拒绝行为检查；远端独有提交保留。待推送 GitHub 后验证真实 Actions 自动运行与 Gitee 提交号。仅提交本次相关改动。
 - 2026-12-29 12:18 [独立 PM Agent 优化目标](goals/20261229-1045-pm-agent-optimization.md)继续推进。普通文案修订整段本地计时约快 1.03 倍，换说法题首选少命中 1 道。整体 100 倍未证实，代表性任务与计量口径待确认。未恢复已取消的真实项目试点。
 - [D12 独立使用](docs/pm-studio-product-consensus.md#standalone)已支持用户在受信宿主配置中启用 MCP 表单。真实桌面宿主的本人交互和跨入口复核仍待实测。详见[独立化计划](goals/20261229-1515-standalone-agent.md)与[使用条件](INSTALL.md#会话人工确认)。
 - 2026-12-28 19:50 工作台侧已验证过期与撤权后同单换人、跨项目并发、改稿后签收失效和独立规则保留。完整停止与回执证据仍待核对。

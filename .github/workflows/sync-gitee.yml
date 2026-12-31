@@ -1,0 +1,53 @@
+name: Sync main to Gitee
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-gitee-main
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'Wcof/pm-agent' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout latest main
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Push main and verify remote commit
+        shell: bash
+        env:
+          GITEE_SYNC_SSH_KEY: ${{ secrets.GITEE_SYNC_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$GITEE_SYNC_SSH_KEY" ]]; then
+            echo '::error::Repository secret GITEE_SYNC_SSH_KEY is required.'
+            exit 1
+          fi
+          umask 077
+          sync_dir=$(mktemp -d "$RUNNER_TEMP/gitee-sync.XXXXXX")
+          trap 'rm -rf "$sync_dir"' EXIT
+          printf '%s\n' "$GITEE_SYNC_SSH_KEY" > "$sync_dir/key"
+          unset GITEE_SYNC_SSH_KEY
+          printf '%s\n' 'gitee.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEKxHSJ7084RmkJ4YdEi5tngynE8aZe2uEoVVsB/OvYN' > "$sync_dir/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i '$sync_dir/key' -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='$sync_dir/known_hosts' -o HostKeyAlgorithms=ssh-ed25519 -o ConnectTimeout=20"
+          destination='git@gitee.com:wcof/pm-agent.git'
+          expected=$(git rev-parse HEAD)
+          git push "$destination" HEAD:refs/heads/main
+          actual=$(git ls-remote "$destination" refs/heads/main | cut -f1)
+          if [[ "$actual" != "$expected" ]]; then
+            echo '::error::Gitee main does not match the checked out GitHub commit.'
+            exit 1
+          fi
+          printf 'Gitee main verified: %s\n' "$actual"
