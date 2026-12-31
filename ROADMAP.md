@@ -36,7 +36,6 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 ## 进行中与阻塞
 
-- 2026-12-31 10:22 [Gitee 自动同步](docs/gitee-sync.md)进行中：独立公钥已授权 Gitee，私钥已存 GitHub 仓库 Secret `GITEE_SYNC_SSH_KEY`，专用密钥 SSH 认证通过。工作流通过 YAML、Bash、权限、缺失 Secret、普通推送、提交号核对及分叉拒绝行为检查；远端独有提交保留。待推送 GitHub 后验证真实 Actions 自动运行与 Gitee 提交号。仅提交本次相关改动。
 - 2026-12-29 12:18 [独立 PM Agent 优化目标](goals/20261229-1045-pm-agent-optimization.md)继续推进。普通文案修订整段本地计时约快 1.03 倍，换说法题首选少命中 1 道。整体 100 倍未证实，代表性任务与计量口径待确认。未恢复已取消的真实项目试点。
 - [D12 独立使用](docs/pm-studio-product-consensus.md#standalone)已支持用户在受信宿主配置中启用 MCP 表单。真实桌面宿主的本人交互和跨入口复核仍待实测。详见[独立化计划](goals/20261229-1515-standalone-agent.md)与[使用条件](INSTALL.md#会话人工确认)。
 - 2026-12-28 19:50 工作台侧已验证过期与撤权后同单换人、跨项目并发、改稿后签收失效和独立规则保留。完整停止与回执证据仍待核对。
@@ -54,6 +53,7 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 ## 最近完成
 
+- 2026-12-31 10:24 [Gitee 自动同步](docs/gitee-sync.md)已启用：独立公钥与 GitHub 仓库 Secret 已配置，GitHub `main` 推送自动触发串行普通推送并核对 Gitee 提交号。首次真实 [Actions 运行](https://github.com/Wcof/pm-agent/actions/runs/52885892577)成功，Gitee 与 GitHub 均为 `d71fe5e766d3acd922914a212be4be258051ad15`。本地缺失 Secret、正常推送、分叉保护、临时文件清理和架构守卫通过；仅提交相关改动，保留原工作区。
 - 2026-12-29 独立入口补齐项目查询、任务分页与损坏记录检查、会话决策和版本签收。标准目录 42 项，MCP 核心仍为 10 项。真实 CLI 和模拟 MCP 客户端已覆盖独立安装、接续、拒绝代答、并发改稿、部分签收、打回及失效。[复测范围](docs/pm-agent-independent-execution.md#收尾复测)。
 
 - 2026-12-29 18:00 将 `Wcof/anglerfish` 的 `da36ab8` 快进合并到 `main` 后删除本地源分支。保留原工作树目录、已有未提交改动及宿主兼容，合并安装器重叠时同时保留 `standalone` 与 `cli` 入口。未推送远端。
@@ -74,10 +74,11 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 - 2026-12-26 17:10 v5.2 P0-4 独立评审隔离证据：review-report 必填 `before_revision`/`after_revision`/`isolation_evidence`，三者与所审版本一致且基线无并发变动；`isolation_evidence: launch:<id>` 须对应真实 reviewer 启动记录（无越权、同任务同 run），作者自造报告报 AUTOPILOT_REVIEW_ISOLATION_INVALID；无发现须显式写明。
 - 2026-12-26 16:40 v5.2 08 启动器加固：固定 review/continue 模板 + 经验证 task_id/run_id/round，不执行外部输入正文；三类身份关联与前后业务修订、变更路径、delivery_status；reviewer 只读越权即 scope_violation 作废，进程退出 0 不等于业务交付成功；禁 shell 元字符与未知项目命令；本机 Claude Code / Codex CLI 能力只读核实见 `.tmp/v5-2-verify/08/host-cli-capabilities.md`（真实模型会话属兼容性专项）。
 - 2026-12-26 16:10 v5.2 07 纠正生命周期：复盘表单与 `studio-retro-record` 传 `target` 并按对象去重；新增 adopt/verify/revoke/supersede 状态迁移与历史事件，verify 要有当前通过复验证据；已撤销或已替代不再命中且重复提交不复活；`correction_states` 输出四态；真实 CLI 入口测试通过。
-- 2026-12-26 15:40 v5.2 P0-3 交付报告与收尾状态：`run-report` 必填 task_id、六节须有实质正文、禁自称已签收；报告 `artifact:/case:/decision:/review:` 引用须真实且属本轮；`applied_at` 必须有当前通过复验的 `artifact:/case:` 依据；`task_resume.autopilot.state` 区分等待决定／等待能力／执行失败／已验证／已签收。
-- 2026-12-26 15:00 v5.2 P0-1/P0-2 身份与承诺对账：`task_revise` 不可关闭 autopilot 或改换 run_id（AUTOPILOT_IDENTITY_IMMUTABLE），完成前核对初始契约身份；新增 `src/workflow_commitment.rs`，范围缩减与功能清单延期只认明确指向该对象的人类已答决策卡，本期功能须有正式画布登记页与当前通过的有效复验证据，同名文件不得冒充，无关任务功能不阻断。
 
 ## 较早完成记录
+
+- 2026-12-26 15:40 v5.2 P0-3 交付报告与收尾状态：`run-report` 必填 task_id、六节须有实质正文、禁自称已签收；报告 `artifact:/case:/decision:/review:` 引用须真实且属本轮；`applied_at` 必须有当前通过复验的 `artifact:/case:` 依据；`task_resume.autopilot.state` 区分等待决定／等待能力／执行失败／已验证／已签收。
+- 2026-12-26 15:00 v5.2 P0-1/P0-2 身份与承诺对账：`task_revise` 不可关闭 autopilot 或改换 run_id（AUTOPILOT_IDENTITY_IMMUTABLE），完成前核对初始契约身份；新增 `src/workflow_commitment.rs`，范围缩减与功能清单延期只认明确指向该对象的人类已答决策卡，本期功能须有正式画布登记页与当前通过的有效复验证据，同名文件不得冒充，无关任务功能不阻断。
 
 - 2026-12-26 14:40 v5.2 06 作者处置证据核验：`fixed` 的 `evidence:` 只接受可核引用（`artifact:<id>` 本轮产物 delivery::status passed；`case:<id>` 已登记用例所属产物通过），引用不存在、非本轮产物、未通过、已过期、跨轮复用都不解除；`to_decision` 须引用真实决策卡。新增 Rust 测试（含真实复验通过）。
 - 2026-12-26 14:36 复审[首次双项目整改方案](docs/pm-agent-remediation-plan.md)，补齐跨入口评审、证据归属、范围对账和分层放行。新增[执行提示词](docs/pm-agent-remediation-prompt.md)，仅完成文档。
